@@ -25,6 +25,7 @@ import sys
 import threading
 import time
 from typing import Any, Optional
+from urllib.parse import quote_plus
 import uuid
 
 import base64
@@ -742,20 +743,14 @@ def send_telegram_voice_call(message: str, logger: logging.Logger) -> bool:
     any_ok = False
 
     for user in users:
-        target = user if (user.startswith("@") or user.startswith("+")) else f"@{user}"
+        target = user if (user.startswith("@") or user.startswith("+")) else (f"+2{user}" if user.startswith("01") else f"@{user}")
         try:
-            resp = HTTP.get(
-                "http://api.callmebot.com/start.php",
-                params={
-                    "user": target,
-                    "text": message[:240],
-                    "lang": voice_lang,
-                    "rpt": "2",
-                    "cc": "no",
-                    "timeout": "45",
-                },
-                timeout=20,
+            # CallMeBot requires literal '+' or '@' in ?user= without percent-encoding '%2B'
+            call_url = (
+                f"http://api.callmebot.com/start.php?user={target}"
+                f"&text={quote_plus(message[:240])}&lang={quote_plus(voice_lang)}&rpt=2&cc=no&timeout=45"
             )
+            resp = HTTP.get(call_url, timeout=25)
             body_txt = resp.text[:300]
             if resp.ok and ("Call" in body_txt or "Queued" in body_txt or "Success" in body_txt or "line" in body_txt.lower()):
                 logger.info("📞 تم بدء مكالمة صوتية على تليجرام عبر CallMeBot إلى %s", target)
