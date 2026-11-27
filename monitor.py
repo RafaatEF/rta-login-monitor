@@ -22,6 +22,7 @@ import os
 from pathlib import Path
 import ssl
 import sys
+import threading
 import time
 from typing import Any, Optional
 
@@ -861,124 +862,145 @@ def maybe_send_daily_digest(state: dict[str, Any], logger: logging.Logger) -> No
         logger.info("📊 تم إرسال التقرير اليومي الصباحي بنجاح (%s)", today_str)
 
 
-def process_telegram_commands(
+def start_telegram_bot_thread(
     state: dict[str, Any],
-    shared_browser: Optional[Browser],
+    stop_event: threading.Event,
     logger: logging.Logger,
-) -> None:
-    """Poll interactive Telegram bot commands (/status, /check, /report, /linkgroup, /chatid, /help)."""
+) -> Optional[threading.Thread]:
+    """Dedicated background long-polling thread so /status, /report, /check reply in <0.5s at all times."""
     if not str_to_bool(os.getenv("TELEGRAM_ENABLED"), default=True):
-        return
+        return None
     token = (os.getenv("TELEGRAM_BOT_TOKEN") or "").strip()
     if not token:
-        return
+        return None
 
-    allowed_ids = set(get_configured_chat_ids() + [str(g) for g in state.get("extra_group_ids", [])])
-    last_upd_id = state.get("last_telegram_update_id")
+    bot_http = create_http_session()
 
-    try:
-        # First-time baseline initialization so historical messages aren't re-executed
-        if last_upd_id is None:
-            init_resp = HTTP.get(f"https://api.telegram.org/bot{token}/getUpdates", params={"timeout": 0}, timeout=10)
-            if init_resp.ok:
-                results = init_resp.json().get("result") or []
-                state["last_telegram_update_id"] = results[-1]["update_id"] if results else 0
-                save_state_obj(state)
-            return
+    def send_bot_reply(chat_id: str, text: str, photo_path: Optional[Path] = None) -> None:
+        try:
+            if photo_path and photo_path.exists():
+                with photo_path.open("rb") as f:
+                    pr = bot_http.post(
+                        f"https://api.telegram.org/bot{token}/sendPhoto",
+                        data={"chat_id": chat_id, "caption": text[:1024]},
+                        files={"photo": f},
+                        timeout=25,
+                    )
+                if pr.ok:
+                    return
+            bot_http.post(
+                f"https://api.telegram.org/bot{token}/sendMessage",
+                json={"chat_id": chat_id, "text": text, "disable_web_page_preview": True},
+                timeout=15,
+            )
+        except Exception as exc:
+            logger.debug("فشل إرسال رد فوري للبوت: %s", exc)
 
-        resp = HTTP.get(
-            f"https://api.telegram.org/bot{token}/getUpdates",
-            params={"offset": int(last_upd_id) + 1, "timeout": 1},
-            timeout=10,
-        )
-        if not resp.ok:
-            return
-
-        updates = resp.json().get("result") or []
-        if not updates:
-            return
-
-        for upd in updates:
-            state["last_telegram_update_id"] = upd["update_id"]
-            msg = upd.get("message") or upd.get("channel_post") or {}
-            text = (msg.get("text") or "").strip()
-            chat = msg.get("chat") or {}
-            sender = msg.get("from") or {}
-            chat_id = str(chat.get("id") or "")
-            sender_id = str(sender.get("id") or "")
-
-            if not chat_id or not text.startswith("/"):
-                continue
-
-            cmd = text.split()[0].split("@")[0].lower()
-
-            # /chatid is open so adding the bot to a new TaxOps group easily reveals its ID
-            if cmd == "/chatid":
-                send_telegram_to_chat(token, chat_id, f"🆔 Chat ID: {chat_id}", None, logger)
-                continue
-
-            # Authorize if chat_id OR sender_id belongs to configured TaxOps admin IDs
-            is_authorized = (chat_id in allowed_ids) or (sender_id in allowed_ids)
-            if not is_authorized:
-                continue
-
-            if cmd == "/linkgroup":
-                extra_groups = [str(g) for g in state.get("extra_group_ids", [])]
-                if chat_id not in extra_groups and chat_id not in get_configured_chat_ids():
-                    extra_groups.append(chat_id)
-                    state["extra_group_ids"] = extra_groups
+    def poll_worker() -> None:
+        # Advance past stale updates older than 90s on cold boot so we don't spam old queued commands
+        offset: Optional[int] = state.get("last_telegram_update_id")
+        try:
+            init_r = bot_http.get(f"https://api.telegram.org/bot{token}/getUpdates", params={"timeout": 0}, timeout=10)
+            if init_r.ok:
+                init_list = init_r.json().get("result") or []
+                now_unix = int(time.time())
+                # Keep recent commands (<90s old) so if user just typed /status during handoff, we still answer it!
+                recent_found = False
+                for u in init_list:
+                    m = u.get("message") or u.get("channel_post") or {}
+                    if now_unix - int(m.get("date") or 0) <= 90:
+                        offset = u["update_id"] - 1
+                        recent_found = True
+                        break
+                if not recent_found and init_list:
+                    offset = init_list[-1]["update_id"]
+                if offset is not None:
+                    state["last_telegram_update_id"] = offset
                     save_state_obj(state)
-                send_telegram_to_chat(
-                    token,
-                    chat_id,
-                    f"✅ TaxOps Group/Chat ({chat_id}) linked! Outage alerts & screenshots will be delivered here too.",
-                    None,
-                    logger,
+        except Exception:
+            pass
+
+        while not stop_event.is_set():
+            try:
+                params: dict[str, Any] = {"timeout": 8, "allowed_updates": ["message", "channel_post"]}
+                if offset is not None:
+                    params["offset"] = int(offset) + 1
+                resp = bot_http.get(
+                    f"https://api.telegram.org/bot{token}/getUpdates",
+                    params=params,
+                    timeout=15,
                 )
+                if not resp.ok:
+                    stop_event.wait(2.0)
+                    continue
 
-            elif cmd == "/status":
-                reply = build_status_report_text(state)
-                send_telegram_to_chat(token, chat_id, reply, None, logger)
+                updates = resp.json().get("result") or []
+                for upd in updates:
+                    offset = upd["update_id"]
+                    state["last_telegram_update_id"] = offset
+                    msg = upd.get("message") or upd.get("channel_post") or {}
+                    text = (msg.get("text") or "").strip()
+                    chat = msg.get("chat") or {}
+                    sender = msg.get("from") or {}
+                    chat_id = str(chat.get("id") or "")
+                    sender_id = str(sender.get("id") or "")
 
-            elif cmd == "/report":
-                reply = build_status_report_text(state, header="📈 RETA SLA & Uptime Summary (TaxOps)")
-                send_telegram_to_chat(token, chat_id, reply, None, logger)
+                    if not chat_id or not text.startswith("/"):
+                        continue
 
-            elif cmd == "/check":
-                send_telegram_to_chat(
-                    token,
-                    chat_id,
-                    "⏳ Running live RETA login & post-login API check with screenshot...",
-                    None,
-                    logger,
-                )
-                live_res = check_rta_login(
-                    logger,
-                    shared_browser=shared_browser,
-                    capture_success_screenshot=True,
-                )
-                if live_res.success:
-                    caption = f"✅ RETA Live Check OK ({live_res.duration_sec}s) — Login & Home APIs Healthy"
-                else:
-                    caption = f"❌ RETA Live Check FAILED ({live_res.duration_sec}s)\nReason: {live_res.reason}"
-                send_telegram_to_chat(token, chat_id, caption, live_res.screenshot_path, logger)
+                    cmd = text.split()[0].split("@")[0].lower()
+                    if cmd == "/chatid":
+                        send_bot_reply(chat_id, f"🆔 Chat ID: {chat_id}")
+                        continue
 
-            elif cmd in ("/help", "/start"):
-                help_text = "\n".join(
-                    [
-                        "🛡️ TaxOps RETA Monitor Bot Commands:",
-                        "/status — Current status, speed & uptime %",
-                        "/check — Run instant live login check + screenshot",
-                        "/report — Detailed rolling SLA & outage stats",
-                        "/linkgroup — Subscribe this Telegram group to alerts",
-                        "/chatid — Show current chat/group ID",
-                    ]
-                )
-                send_telegram_to_chat(token, chat_id, help_text, None, logger)
+                    allowed_ids = set(get_configured_chat_ids() + [str(g) for g in state.get("extra_group_ids", [])])
+                    if (chat_id not in allowed_ids) and (sender_id not in allowed_ids):
+                        continue
 
-        save_state_obj(state)
-    except Exception as exc:
-        logger.debug("خطأ غير مؤثر أثناء فحص أوامر البوت: %s", exc)
+                    if cmd == "/linkgroup":
+                        extra_groups = [str(g) for g in state.get("extra_group_ids", [])]
+                        if chat_id not in extra_groups and chat_id not in get_configured_chat_ids():
+                            extra_groups.append(chat_id)
+                            state["extra_group_ids"] = extra_groups
+                        send_bot_reply(
+                            chat_id,
+                            f"✅ TaxOps Group/Chat ({chat_id}) linked! Outage alerts & screenshots will be delivered here too.",
+                        )
+                    elif cmd == "/status":
+                        send_bot_reply(chat_id, build_status_report_text(state))
+                    elif cmd == "/report":
+                        send_bot_reply(chat_id, build_status_report_text(state, header="📈 RETA SLA & Uptime Summary (TaxOps)"))
+                    elif cmd == "/check":
+                        send_bot_reply(chat_id, "⏳ Running live RETA login & post-login API check with screenshot...")
+                        # Run in an isolated Playwright session on this thread for 100% thread safety
+                        live_res = check_rta_login(logger, shared_browser=None, capture_success_screenshot=True)
+                        if live_res.success:
+                            cap = f"✅ RETA Live Check OK ({live_res.duration_sec}s) — Login & Home APIs Healthy"
+                        else:
+                            cap = f"❌ RETA Live Check FAILED ({live_res.duration_sec}s)\nReason: {live_res.reason}"
+                        send_bot_reply(chat_id, cap, live_res.screenshot_path)
+                    elif cmd in ("/help", "/start"):
+                        help_text = "\n".join(
+                            [
+                                "🛡️ TaxOps RETA Monitor Bot Commands:",
+                                "/status — Current status, speed & uptime % (instant)",
+                                "/check — Run live login check + screenshot now",
+                                "/report — Detailed rolling SLA & outage stats",
+                                "/linkgroup — Subscribe this Telegram group to alerts",
+                                "/chatid — Show current chat/group ID",
+                            ]
+                        )
+                        send_bot_reply(chat_id, help_text)
+
+                if updates:
+                    save_state_obj(state)
+            except Exception as exc:
+                logger.debug("خطأ عابر في خيط أوامر تليجرام: %s", exc)
+                stop_event.wait(2.0)
+
+    t = threading.Thread(target=poll_worker, name="telegram-bot-poller", daemon=True)
+    t.start()
+    return t
 
 
 def dispatch_all_targets(
@@ -1130,6 +1152,12 @@ def run_monitor_loop(
     state = load_state()
     loop_deadline = (time.monotonic() + max_duration_sec) if max_duration_sec else None
     last_exit_code = 0
+    stop_bot_event = threading.Event()
+    bot_thread: Optional[threading.Thread] = None
+    if not once:
+        load_dotenv(ENV_PATH, override=True)
+        if (os.getenv("TELEGRAM_CHAT_ID") or "").strip():
+            bot_thread = start_telegram_bot_thread(state, stop_bot_event, logger)
 
     try:
         with sync_playwright() as pw:
@@ -1275,11 +1303,9 @@ def run_monitor_loop(
                 while time.monotonic() < next_run:
                     load_dotenv(ENV_PATH, override=True)
                     if not (os.getenv("TELEGRAM_CHAT_ID") or "").strip():
-                        auto_discover_telegram_chat_id(logger, send_welcome=True)
-                    else:
-                        # Feature 5: Interactive Telegram Bot commands (/status, /check, /report, /linkgroup)
-                        process_telegram_commands(state, shared_browser, logger)
-                    sleep_chunk = min(2.5, max(0.2, next_run - time.monotonic()))
+                        if auto_discover_telegram_chat_id(logger, send_welcome=True) and bot_thread is None:
+                            bot_thread = start_telegram_bot_thread(state, stop_bot_event, logger)
+                    sleep_chunk = min(2.0, max(0.2, next_run - time.monotonic()))
                     time.sleep(sleep_chunk)
 
             if shared_browser is not None:
@@ -1292,6 +1318,7 @@ def run_monitor_loop(
         logger.info("تم إيقاف أداة المراقبة بواسطة المستخدم.")
         return 0
     finally:
+        stop_bot_event.set()
         if lock_handle is not None:
             try:
                 lock_handle.close()

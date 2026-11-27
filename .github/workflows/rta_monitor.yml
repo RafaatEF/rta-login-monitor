@@ -2,7 +2,8 @@ name: RTA Portal Login Monitor (Every 30 Seconds)
 
 on:
   schedule:
-    - cron: "*/5 * * * *"
+    # Backup safety schedule in case a relay ever gets interrupted
+    - cron: "*/15 * * * *"
   workflow_dispatch:
 
 concurrency:
@@ -12,7 +13,7 @@ concurrency:
 jobs:
   check-login:
     runs-on: ubuntu-latest
-    timeout-minutes: 18
+    timeout-minutes: 55
 
     steps:
       - name: Checkout repository
@@ -37,7 +38,7 @@ jobs:
           restore-keys: |
             rta-monitor-state-
 
-      - name: Run RTA Login Check
+      - name: Run 45-Minute Continuous 30s Monitor Loop
         id: monitor
         continue-on-error: true
         env:
@@ -68,7 +69,7 @@ jobs:
           ALERT_ON_RECOVERY: "true"
           CHECK_INTERVAL_SECONDS: "30"
           HEADLESS: "true"
-        run: python monitor.py --duration 840
+        run: python monitor.py --duration 2700
 
       - name: Save updated alert state
         if: always()
@@ -77,6 +78,13 @@ jobs:
           path: logs/state.json
           key: rta-monitor-state-${{ github.run_number }}
 
-      - name: Fail job if login check failed
-        if: steps.monitor.outcome != 'success'
-        run: exit 1
+      - name: Seamless Relay to Next 45-Minute Continuous Cycle
+        if: always() && secrets.GH_PAT != ''
+        env:
+          GH_PAT: ${{ secrets.GH_PAT }}
+        run: |
+          curl -sS -X POST \
+            -H "Authorization: Bearer ${GH_PAT}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/workflows/rta_monitor.yml/dispatches" \
+            -d '{"ref":"main"}' || true
