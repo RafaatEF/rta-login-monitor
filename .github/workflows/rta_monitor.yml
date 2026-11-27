@@ -48,6 +48,23 @@ jobs:
           TELEGRAM_ENABLED: "true"
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          SMS_ENABLED: ${{ secrets.SMS_ENABLED }}
+          SMS_PROVIDER: ${{ secrets.SMS_PROVIDER }}
+          SMS_TO_NUMBER: ${{ secrets.SMS_TO_NUMBER }}
+          TEXTBEE_API_KEY: ${{ secrets.TEXTBEE_API_KEY }}
+          TEXTBEE_DEVICE_ID: ${{ secrets.TEXTBEE_DEVICE_ID }}
+          SMSGATE_USERNAME: ${{ secrets.SMSGATE_USERNAME }}
+          SMSGATE_PASSWORD: ${{ secrets.SMSGATE_PASSWORD }}
+          VONAGE_API_KEY: ${{ secrets.VONAGE_API_KEY }}
+          VONAGE_API_SECRET: ${{ secrets.VONAGE_API_SECRET }}
+          VONAGE_FROM: ${{ secrets.VONAGE_FROM }}
+          TWILIO_ACCOUNT_SID: ${{ secrets.TWILIO_ACCOUNT_SID }}
+          TWILIO_AUTH_TOKEN: ${{ secrets.TWILIO_AUTH_TOKEN }}
+          TWILIO_FROM_NUMBER: ${{ secrets.TWILIO_FROM_NUMBER }}
+          SMSMISR_USERNAME: ${{ secrets.SMSMISR_USERNAME }}
+          SMSMISR_PASSWORD: ${{ secrets.SMSMISR_PASSWORD }}
+          SMSMISR_SENDER: ${{ secrets.SMSMISR_SENDER }}
+          SMS_WEBHOOK_URL: ${{ secrets.SMS_WEBHOOK_URL }}
           ALERT_ON_RECOVERY: "true"
           HEADLESS: "true"
         run: python monitor.py --once

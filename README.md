@@ -13,14 +13,16 @@
 
 ---
 
-## 2. ربط إشعارات SMS (بديل أو إضافي مع تليجرام)
+## 2. ربط إشعارات SMS المجانية (بديل أو إضافي بجانب تليجرام)
 
-افتح ملف `.env` وعدّل القيم التالية:
-- فعّل الـ SMS بوضع `SMS_ENABLED=true` وحدد رقمك في `SMS_TO_NUMBER=+201000000000`.
-- تدعم الأداة 3 طرق للـ SMS عبر المتغير `SMS_PROVIDER`:
-  - `twilio`: عبر حساب Twilio (`TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER`).
-  - `smsmisr`: لبوابة SMSMisr المصرية (`SMSMISR_USERNAME`, `SMSMISR_PASSWORD`, `SMSMISR_SENDER`).
-  - `webhook`: لإرسال طلب HTTP POST لأي مزود SMS آخر (`SMS_WEBHOOK_URL`).
+فعّل الـ SMS بوضع `SMS_ENABLED=true` وحدد رقمك (أو أكثر من رقم مفصولين بفاصلة) في `SMS_TO_NUMBER=+201000000000`.
+تدعم الأداة **6 طرق للـ SMS** عبر المتغير `SMS_PROVIDER`:
+- **`textbee` (مجاني ومستمر - 300 رسالة/شهر بدون كارت بنكي):** عبر `https://textbee.dev` بتحميل تطبيق TextBee الخفيف على أي هاتف أندرويد لإرسال SMS حقيقية من شريحتك المصرية (`TEXTBEE_API_KEY` و `TEXTBEE_DEVICE_ID`).
+- **`smsgate` (مجاني 100% مفتوح المصدر بلا حدود):** عبر `https://sms-gate.app` (`SMSGATE_USERNAME` و `SMSGATE_PASSWORD`).
+- **`vonage` (رصيد سحابي مجاني €2 بدون كارت بنكي):** عبر `https://dashboard.nexmo.com` بعد توثيق رقمك بكود التفعيل (`VONAGE_API_KEY` و `VONAGE_API_SECRET`).
+- **`twilio` (رصيد سحابي تجريبي مجاني بدون كارت بنكي):** (`TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER`).
+- **`smsmisr`:** لبوابة SMSMisr المصرية (`SMSMISR_USERNAME`, `SMSMISR_PASSWORD`, `SMSMISR_SENDER`).
+- **`webhook`:** لإرسال طلب HTTP POST لأي مزود SMS آخر (`SMS_WEBHOOK_URL`).
 
 لاختبار وصول الإشعار في أي وقت اضغط على **`test_alert.bat`** أو شغّل:
 ```powershell

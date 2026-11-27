@@ -103,7 +103,7 @@ def setup_logging() -> logging.Logger:
 
 
 def str_to_bool(val: Optional[str], default: bool = False) -> bool:
-    if val is None:
+    if val is None or val.strip() == "":
         return default
     return val.strip().lower() in ("1", "true", "yes", "y", "on")
 
@@ -447,43 +447,142 @@ def send_telegram_alert(
 
 
 def send_sms_alert(message: str, logger: logging.Logger) -> bool:
-    provider = os.getenv("SMS_PROVIDER", "twilio").strip().lower()
-    to_number = os.getenv("SMS_TO_NUMBER", "").strip()
+    provider = (os.getenv("SMS_PROVIDER") or "").strip().lower() or "textbee"
+    to_numbers_raw = (os.getenv("SMS_TO_NUMBER") or "").strip()
+    recipients = [
+        (num.strip() if num.strip().startswith("+") else f"+{num.strip()}")
+        for num in to_numbers_raw.split(",")
+        if num.strip()
+    ]
 
-    if not to_number and provider in ("twilio", "smsmisr"):
-        logger.warning("لم يتم تحديد رقم الهاتف المستلم SMS_TO_NUMBER في ملف .env.")
+    if not recipients and provider in ("textbee", "smsgate", "vonage", "twilio", "smsmisr"):
+        logger.warning("لم يتم تحديد رقم الهاتف المستلم SMS_TO_NUMBER.")
         return False
 
+    # Keep SMS concise so multi-part carrier concatenation doesn't fail or burn quota
+    short_sms = message[:450]
+
     try:
-        if provider == "twilio":
-            sid = os.getenv("TWILIO_ACCOUNT_SID", "").strip()
-            auth_token = os.getenv("TWILIO_AUTH_TOKEN", "").strip()
-            from_number = os.getenv("TWILIO_FROM_NUMBER", "").strip()
-            if not (sid and auth_token and from_number):
-                logger.warning("بيانات Twilio غير مكتملة في ملف .env.")
+        # 1. TextBee.dev (Free up to 300 SMS/month via Android SIM gateway - No credit card)
+        if provider == "textbee":
+            api_key = (os.getenv("TEXTBEE_API_KEY") or "").strip()
+            device_id = (os.getenv("TEXTBEE_DEVICE_ID") or "").strip()
+            if not api_key:
+                logger.warning("بيانات TextBee غير مكتملة (TEXTBEE_API_KEY مفقود).")
+                return False
+
+            headers = {"x-api-key": api_key, "Content-Type": "application/json"}
+            payload: dict[str, Any] = {"recipients": recipients, "message": short_sms}
+            if device_id:
+                url = f"https://api.textbee.dev/api/v1/gateway/devices/{device_id}/send-sms"
+            else:
+                url = "https://api.textbee.dev/api/v1/gateway/send-sms"
+
+            resp = HTTP.post(url, headers=headers, json=payload, timeout=20)
+            # Fallback to generic endpoint if device-scoped path returns 404
+            if resp.status_code == 404 and device_id:
+                payload["deviceId"] = device_id
+                resp = HTTP.post(
+                    "https://api.textbee.dev/api/v1/gateway/send-sms",
+                    headers=headers,
+                    json=payload,
+                    timeout=20,
+                )
+
+            if resp.ok:
+                logger.info("تم إرسال رسالة SMS مجانية عبر TextBee إلى %s", ",".join(recipients))
+                return True
+            logger.error("فشل إرسال SMS عبر TextBee (%d): %s", resp.status_code, resp.text)
+            return False
+
+        # 2. SMSGate Cloud (sms-gate.app - 100% Free & Open Source Android SMS Gateway)
+        if provider == "smsgate":
+            sg_user = (os.getenv("SMSGATE_USERNAME") or "").strip()
+            sg_pass = (os.getenv("SMSGATE_PASSWORD") or "").strip()
+            sg_url = (os.getenv("SMSGATE_API_URL") or "").strip() or "https://api.sms-gate.app/3rdparty/v1/message"
+            if not (sg_user and sg_pass):
+                logger.warning("بيانات SMSGate غير مكتملة (SMSGATE_USERNAME / SMSGATE_PASSWORD).")
                 return False
 
             resp = HTTP.post(
-                f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Messages.json",
-                auth=(sid, auth_token),
-                data={"From": from_number, "To": to_number, "Body": message[:1500]},
-                timeout=15,
+                sg_url,
+                auth=(sg_user, sg_pass),
+                json={"phoneNumbers": recipients, "message": short_sms},
+                timeout=20,
             )
-            if resp.status_code in (200, 201):
-                logger.info("تم إرسال رسالة SMS عبر Twilio إلى %s", to_number)
+            if resp.ok:
+                logger.info("تم إرسال رسالة SMS مجانية عبر SMSGate إلى %s", ",".join(recipients))
                 return True
-            logger.error("فشل إرسال SMS عبر Twilio: %s", resp.text)
+            logger.error("فشل إرسال SMS عبر SMSGate (%d): %s", resp.status_code, resp.text)
             return False
 
-        if provider == "smsmisr":
-            env_mode = os.getenv("SMSMISR_ENVIRONMENT", "1").strip()
-            sms_user = os.getenv("SMSMISR_USERNAME", "").strip()
-            sms_pass = os.getenv("SMSMISR_PASSWORD", "").strip()
-            sender = os.getenv("SMSMISR_SENDER", "").strip()
-            if not (sms_user and sms_pass and sender):
-                logger.warning("بيانات SMSMisr غير مكتملة في ملف .env.")
+        # 3. Vonage / Nexmo (Free €2 trial credit without credit card to OTP-verified +20 numbers)
+        if provider == "vonage":
+            v_key = (os.getenv("VONAGE_API_KEY") or "").strip()
+            v_secret = (os.getenv("VONAGE_API_SECRET") or "").strip()
+            v_from = (os.getenv("VONAGE_FROM") or "").strip() or "RTAAlert"
+            if not (v_key and v_secret):
+                logger.warning("بيانات Vonage غير مكتملة (VONAGE_API_KEY / VONAGE_API_SECRET).")
                 return False
 
+            any_ok = False
+            for rec in recipients:
+                resp = HTTP.post(
+                    "https://rest.nexmo.com/sms/json",
+                    json={
+                        "api_key": v_key,
+                        "api_secret": v_secret,
+                        "from": v_from,
+                        "to": rec.lstrip("+"),
+                        "text": short_sms,
+                        "type": "unicode",
+                    },
+                    timeout=15,
+                )
+                data = resp.json() if resp.ok else {}
+                msgs = data.get("messages") or [{}]
+                if resp.ok and str(msgs[0].get("status")) == "0":
+                    logger.info("تم إرسال SMS عبر Vonage إلى %s", rec)
+                    any_ok = True
+                else:
+                    logger.error("فشل إرسال SMS عبر Vonage إلى %s: %s", rec, resp.text)
+            return any_ok
+
+        # 4. Twilio (Free trial ~$15.50 without credit card to OTP-verified +20 numbers)
+        if provider == "twilio":
+            sid = (os.getenv("TWILIO_ACCOUNT_SID") or "").strip()
+            auth_token = (os.getenv("TWILIO_AUTH_TOKEN") or "").strip()
+            from_number = (os.getenv("TWILIO_FROM_NUMBER") or "").strip()
+            if not (sid and auth_token and from_number):
+                logger.warning("بيانات Twilio غير مكتملة في الإعدادات.")
+                return False
+
+            any_ok = False
+            for rec in recipients:
+                resp = HTTP.post(
+                    f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Messages.json",
+                    auth=(sid, auth_token),
+                    data={"From": from_number, "To": rec, "Body": short_sms},
+                    timeout=15,
+                )
+                if resp.status_code in (200, 201):
+                    logger.info("تم إرسال رسالة SMS عبر Twilio إلى %s", rec)
+                    any_ok = True
+                else:
+                    logger.error("فشل إرسال SMS عبر Twilio إلى %s: %s", rec, resp.text)
+            return any_ok
+
+        # 5. SMSMisr (Egyptian local A2P SMS gateway)
+        if provider == "smsmisr":
+            env_mode = (os.getenv("SMSMISR_ENVIRONMENT") or "1").strip() or "1"
+            sms_user = (os.getenv("SMSMISR_USERNAME") or "").strip()
+            sms_pass = (os.getenv("SMSMISR_PASSWORD") or "").strip()
+            sender = (os.getenv("SMSMISR_SENDER") or "").strip()
+            if not (sms_user and sms_pass and sender):
+                logger.warning("بيانات SMSMisr غير مكتملة في الإعدادات.")
+                return False
+
+            mobile_csv = ",".join(r.lstrip("+") for r in recipients)
             resp = HTTP.post(
                 "https://smsmisr.com/api/SMS/",
                 json={
@@ -491,26 +590,27 @@ def send_sms_alert(message: str, logger: logging.Logger) -> bool:
                     "username": sms_user,
                     "password": sms_pass,
                     "sender": sender,
-                    "mobile": to_number.lstrip("+"),
+                    "mobile": mobile_csv,
                     "language": 2,  # Arabic Unicode
-                    "message": message[:600],
+                    "message": short_sms,
                 },
                 timeout=15,
             )
             if resp.ok:
-                logger.info("تم إرسال رسالة SMS عبر SMSMisr إلى %s: %s", to_number, resp.text)
+                logger.info("تم إرسال رسالة SMS عبر SMSMisr إلى %s: %s", mobile_csv, resp.text)
                 return True
             logger.error("فشل إرسال SMS عبر SMSMisr: %s", resp.text)
             return False
 
+        # 6. Custom Webhook
         if provider == "webhook":
-            webhook_url = os.getenv("SMS_WEBHOOK_URL", "").strip()
+            webhook_url = (os.getenv("SMS_WEBHOOK_URL") or "").strip()
             if not webhook_url:
-                logger.warning("لم يتم ضبط SMS_WEBHOOK_URL في ملف .env.")
+                logger.warning("لم يتم ضبط SMS_WEBHOOK_URL.")
                 return False
             resp = HTTP.post(
                 webhook_url,
-                json={"to": to_number, "message": message, "timestamp": datetime.now().isoformat()},
+                json={"to": recipients, "message": short_sms, "timestamp": datetime.now().isoformat()},
                 timeout=15,
             )
             if resp.ok:
@@ -519,7 +619,10 @@ def send_sms_alert(message: str, logger: logging.Logger) -> bool:
             logger.error("فشل إرسال SMS Webhook: %s", resp.text)
             return False
 
-        logger.error("مزود SMS غير معروف: %s (استخدم twilio أو smsmisr أو webhook)", provider)
+        logger.error(
+            "مزود SMS غير معروف: %s (الخيارات المتاحة: textbee, smsgate, vonage, twilio, smsmisr, webhook)",
+            provider,
+        )
         return False
     except Exception as exc:
         logger.error("خطأ أثناء إرسال SMS: %s", exc)
