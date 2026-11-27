@@ -79,12 +79,14 @@ jobs:
           key: rta-monitor-state-${{ github.run_number }}
 
       - name: Seamless Relay to Next 45-Minute Continuous Cycle
-        if: always() && secrets.GH_PAT != ''
+        if: always()
         env:
           GH_PAT: ${{ secrets.GH_PAT }}
         run: |
-          curl -sS -X POST \
-            -H "Authorization: Bearer ${GH_PAT}" \
-            -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/${{ github.repository }}/actions/workflows/rta_monitor.yml/dispatches" \
-            -d '{"ref":"main"}' || true
+          if [ -n "${GH_PAT}" ]; then
+            curl -sS -X POST \
+              -H "Authorization: Bearer ${GH_PAT}" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${{ github.repository }}/actions/workflows/rta_monitor.yml/dispatches" \
+              -d '{"ref":"main"}' || true
+          fi
