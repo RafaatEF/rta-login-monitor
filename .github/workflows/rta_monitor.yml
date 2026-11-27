@@ -1,0 +1,64 @@
+name: RTA Portal Login Monitor (Every 5 Minutes)
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: rta-login-monitor
+  cancel-in-progress: false
+
+jobs:
+  check-login:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install Python dependencies
+        run: |
+          pip install -r requirements.txt
+          which google-chrome || python -m playwright install --with-deps chromium
+
+      - name: Restore previous alert state
+        uses: actions/cache/restore@v4
+        with:
+          path: logs/state.json
+          key: rta-monitor-state-${{ github.run_number }}
+          restore-keys: |
+            rta-monitor-state-
+
+      - name: Run RTA Login Check
+        id: monitor
+        continue-on-error: true
+        env:
+          TZ: Africa/Cairo
+          RTA_URL: https://services.rta.gov.eg/
+          RTA_USERNAME: ${{ secrets.RTA_USERNAME }}
+          RTA_PASSWORD: ${{ secrets.RTA_PASSWORD }}
+          TELEGRAM_ENABLED: "true"
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          ALERT_ON_RECOVERY: "true"
+          HEADLESS: "true"
+        run: python monitor.py --once
+
+      - name: Save updated alert state
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: logs/state.json
+          key: rta-monitor-state-${{ github.run_number }}
+
+      - name: Fail job if login check failed
+        if: steps.monitor.outcome != 'success'
+        run: exit 1

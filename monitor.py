@@ -1,0 +1,820 @@
+#!/usr/bin/env python3
+"""
+RTA Portal Login Monitor & Alert Tool
+يراقب تسجيل الدخول إلى بوابة خدمات مصلحة الضرائب العقارية (https://services.rta.gov.eg/)
+كل 5 دقائق ويرسل تنبيه فوري عبر Telegram و/أو SMS في حال فشل تسجيل الدخول.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+from logging.handlers import RotatingFileHandler
+import os
+from pathlib import Path
+import ssl
+import sys
+import time
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, Optional
+
+import requests
+from requests.adapters import HTTPAdapter
+from dotenv import load_dotenv, set_key
+from playwright.sync_api import Browser, Playwright, Response, TimeoutError as PlaywrightTimeoutError, sync_playwright
+
+# Ensure UTF-8 output on Windows consoles
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
+BASE_DIR = Path(__file__).resolve().parent
+ENV_PATH = BASE_DIR / ".env"
+LOGS_DIR = BASE_DIR / "logs"
+SCREENSHOTS_DIR = LOGS_DIR / "screenshots"
+STATE_PATH = LOGS_DIR / "state.json"
+LOCK_PATH = LOGS_DIR / "monitor.lock"
+
+
+class SystemSSLAdapter(HTTPAdapter):
+    """Use the Windows / OS native certificate trust store instead of certifi."""
+
+    def init_poolmanager(self, *args: Any, **kwargs: Any) -> Any:
+        kwargs["ssl_context"] = ssl.create_default_context()
+        return super().init_poolmanager(*args, **kwargs)
+
+
+def create_http_session() -> requests.Session:
+    session = requests.Session()
+    session.mount("https://", SystemSSLAdapter())
+    return session
+
+
+HTTP = create_http_session()
+
+# Coordinates calibrated for 1123x914 viewport on Flutter Web CanvasKit login form
+VIEWPORT_WIDTH = 1123
+VIEWPORT_HEIGHT = 914
+PHONE_INPUT_COORDS = (560.0, 409.0)
+PASSWORD_INPUT_COORDS = (560.0, 479.0)
+LOGIN_BUTTON_COORDS = (561.5, 606.0)
+
+
+@dataclass
+class CheckResult:
+    success: bool
+    reason: str
+    duration_sec: float
+    final_url: str = ""
+    api_status_code: Optional[str] = None
+    api_message: Optional[str] = None
+    http_status: Optional[int] = None
+    screenshot_path: Optional[Path] = None
+
+
+def setup_logging() -> logging.Logger:
+    LOGS_DIR.mkdir(parents=True, exist_ok=True)
+    SCREENSHOTS_DIR.mkdir(parents=True, exist_ok=True)
+
+    logger = logging.getLogger("rta_monitor")
+    logger.setLevel(logging.INFO)
+    if logger.handlers:
+        return logger
+
+    fmt = logging.Formatter("%(asctime)s [%(levelname)s] %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
+
+    file_handler = RotatingFileHandler(
+        LOGS_DIR / "monitor.log",
+        maxBytes=5 * 1024 * 1024,
+        backupCount=3,
+        encoding="utf-8",
+    )
+    file_handler.setFormatter(fmt)
+
+    logger.addHandler(file_handler)
+    if sys.stdout is not None:
+        console_handler = logging.StreamHandler(sys.stdout)
+        console_handler.setFormatter(fmt)
+        logger.addHandler(console_handler)
+    return logger
+
+
+def str_to_bool(val: Optional[str], default: bool = False) -> bool:
+    if val is None:
+        return default
+    return val.strip().lower() in ("1", "true", "yes", "y", "on")
+
+
+def prune_old_screenshots(keep: int = 20) -> None:
+    try:
+        files = sorted(SCREENSHOTS_DIR.glob("failure_*.png"), key=lambda p: p.stat().st_mtime, reverse=True)
+        for old_file in files[keep:]:
+            old_file.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
+def launch_browser(pw: Playwright, headless: bool, logger: logging.Logger) -> Browser:
+    """Launch installed Google Chrome or Microsoft Edge first, falling back to bundled Chromium."""
+    for channel in ("chrome", "msedge", None):
+        try:
+            if channel:
+                return pw.chromium.launch(
+                    channel=channel,
+                    headless=headless,
+                    args=["--no-sandbox", "--disable-blink-features=AutomationControlled", "--disable-dev-shm-usage"],
+                )
+            return pw.chromium.launch(
+                headless=headless,
+                args=["--no-sandbox", "--disable-blink-features=AutomationControlled", "--disable-dev-shm-usage"],
+            )
+        except Exception as exc:
+            logger.debug("Could not launch browser channel=%s: %s", channel, exc)
+    raise RuntimeError(
+        "لم يتم العثور على متصفح Chrome أو Edge أو Chromium. شغّل: python -m playwright install chromium"
+    )
+
+
+def check_rta_login(logger: logging.Logger) -> CheckResult:
+    load_dotenv(ENV_PATH, override=True)
+
+    url = os.getenv("RTA_URL", "https://services.rta.gov.eg/").strip()
+    username = os.getenv("RTA_USERNAME", "").strip()
+    password = os.getenv("RTA_PASSWORD", "").strip()
+    timeout_sec = int(os.getenv("LOGIN_TIMEOUT_SECONDS", "45"))
+    headless = str_to_bool(os.getenv("HEADLESS"), default=True)
+
+    if not username or not password:
+        return CheckResult(
+            success=False,
+            reason="بيانات الدخول (RTA_USERNAME أو RTA_PASSWORD) غير موجودة في ملف .env",
+            duration_sec=0.0,
+        )
+
+    start_time = time.monotonic()
+    conf_state: dict[str, Any] = {"ok": False, "status": None}
+    login_state: dict[str, Any] = {"received": False, "http_status": None, "body": None}
+
+    def handle_response(resp: Response) -> None:
+        resp_url = resp.url
+        try:
+            if "/be/retaapp/getmobileconfp" in resp_url:
+                conf_state["status"] = resp.status
+                if resp.status == 200:
+                    conf_state["ok"] = True
+            elif "/be/retaapp/login" in resp_url:
+                login_state["received"] = True
+                login_state["http_status"] = resp.status
+                try:
+                    login_state["body"] = resp.json()
+                except Exception:
+                    login_state["body"] = {"raw": resp.text()[:500]}
+        except Exception:
+            pass
+
+    screenshot_path: Optional[Path] = None
+
+    try:
+        with sync_playwright() as pw:
+            browser = launch_browser(pw, headless=headless, logger=logger)
+            context = browser.new_context(
+                viewport={"width": VIEWPORT_WIDTH, "height": VIEWPORT_HEIGHT},
+                device_scale_factor=1,
+                locale="ar-EG",
+                timezone_id="Africa/Cairo",
+            )
+            page = context.new_page()
+            page.on("response", handle_response)
+
+            try:
+                nav_resp = page.goto(url, wait_until="domcontentloaded", timeout=timeout_sec * 1000)
+                if nav_resp and nav_resp.status >= 400:
+                    raise RuntimeError(f"الموقع أرجع كود خطأ HTTP {nav_resp.status} عند فتح الصفحة الرئيسية")
+
+                # 1. Wait for Flutter SPA to redirect to /login and load mobile config
+                boot_deadline = time.monotonic() + min(timeout_sec, 30)
+                while time.monotonic() < boot_deadline:
+                    if "/login" in page.url and conf_state["ok"]:
+                        break
+                    page.wait_for_timeout(400)
+
+                if "/login" not in page.url:
+                    raise RuntimeError(f"لم تفتح صفحة تسجيل الدخول (/login) في الوقت المحدد. الرابط الحالي: {page.url}")
+
+                if conf_state["status"] is not None and conf_state["status"] != 200:
+                    raise RuntimeError(f"فشل تحميل إعدادات التشفير الأولية (getmobileconfp HTTP {conf_state['status']})")
+
+                # 2. Click phone input on Flutter canvas until input#tel-national mounts in flt-text-editing-host
+                phone_focused = False
+                for _ in range(10):
+                    page.mouse.click(*PHONE_INPUT_COORDS)
+                    try:
+                        page.locator("flt-text-editing-host input").first.wait_for(state="attached", timeout=1200)
+                        phone_focused = True
+                        break
+                    except PlaywrightTimeoutError:
+                        page.wait_for_timeout(600)
+
+                if not phone_focused:
+                    raise RuntimeError("تعذر تفعيل حقل رقم الهاتف داخل واجهة الموقع (Flutter Canvas)")
+
+                page.keyboard.press("Control+A")
+                page.keyboard.press("Backspace")
+                page.keyboard.type(username, delay=35)
+
+                # 3. Click password input on Flutter canvas and type password
+                pwd_focused = False
+                for _ in range(6):
+                    page.mouse.click(*PASSWORD_INPUT_COORDS)
+                    try:
+                        page.locator('flt-text-editing-host input[type="password"]').first.wait_for(
+                            state="attached", timeout=1200
+                        )
+                        pwd_focused = True
+                        break
+                    except PlaywrightTimeoutError:
+                        page.wait_for_timeout(400)
+
+                if not pwd_focused:
+                    raise RuntimeError("تعذر تفعيل حقل كلمة المرور داخل واجهة الموقع")
+
+                page.keyboard.press("Control+A")
+                page.keyboard.press("Backspace")
+                page.keyboard.type(password, delay=35)
+
+                # 4. Submit login and wait for /be/retaapp/login response + /homePage navigation
+                login_state["received"] = False
+                login_state["http_status"] = None
+                login_state["body"] = None
+
+                page.mouse.click(*LOGIN_BUTTON_COORDS)
+
+                submit_deadline = time.monotonic() + timeout_sec
+                while time.monotonic() < submit_deadline:
+                    if "/homePage" in page.url:
+                        break
+                    if login_state["received"]:
+                        body = login_state["body"] or {}
+                        status_code = str(body.get("status_code", ""))
+                        # If backend explicitly rejected login, stop waiting immediately
+                        if login_state["http_status"] != 200 or (status_code and status_code != "0"):
+                            page.wait_for_timeout(1000)
+                            break
+                    page.wait_for_timeout(400)
+
+                # Give SPA a short moment to complete route change if API returned status_code == "0"
+                if login_state["received"] and str((login_state["body"] or {}).get("status_code", "")) == "0":
+                    route_deadline = time.monotonic() + 8.0
+                    while "/homePage" not in page.url and time.monotonic() < route_deadline:
+                        page.wait_for_timeout(300)
+
+                duration = round(time.monotonic() - start_time, 2)
+                final_url = page.url
+                http_status = login_state["http_status"]
+                body = login_state["body"] if isinstance(login_state["body"], dict) else {}
+                api_code = str(body.get("status_code")) if "status_code" in body else None
+                api_msg = (
+                    body.get("status_message_ar")
+                    or body.get("status_message")
+                    or body.get("message")
+                    or body.get("raw")
+                )
+
+                is_logged_in = ("/homePage" in final_url) or (http_status == 200 and api_code == "0")
+
+                if is_logged_in:
+                    context.close()
+                    browser.close()
+                    return CheckResult(
+                        success=True,
+                        reason="تم تسجيل الدخول بنجاح والوصول إلى الصفحة الرئيسية",
+                        duration_sec=duration,
+                        final_url=final_url,
+                        api_status_code=api_code,
+                        api_message=str(api_msg) if api_msg else "Login successful.",
+                        http_status=http_status,
+                    )
+
+                # Login failed -> capture screenshot before closing
+                ts_str = datetime.now().strftime("%Y%m%d_%H%M%S")
+                screenshot_path = SCREENSHOTS_DIR / f"failure_{ts_str}.png"
+                try:
+                    page.screenshot(path=str(screenshot_path), full_page=False)
+                    prune_old_screenshots()
+                except Exception:
+                    screenshot_path = None
+
+                if not login_state["received"]:
+                    fail_reason = f"انتهت المهلة ({timeout_sec} ثانية) دون استجابة من خادم تسجيل الدخول (/be/retaapp/login)"
+                elif http_status != 200:
+                    fail_reason = f"خادم تسجيل الدخول أرجع خطأ HTTP {http_status}" + (f" ({api_msg})" if api_msg else "")
+                else:
+                    fail_reason = f"رفض تسجيل الدخول (status_code={api_code}): {api_msg or 'سبب غير معروف'}"
+
+                context.close()
+                browser.close()
+                return CheckResult(
+                    success=False,
+                    reason=fail_reason,
+                    duration_sec=duration,
+                    final_url=final_url,
+                    api_status_code=api_code,
+                    api_message=str(api_msg) if api_msg else None,
+                    http_status=http_status,
+                    screenshot_path=screenshot_path,
+                )
+
+            except Exception as inner_exc:
+                ts_str = datetime.now().strftime("%Y%m%d_%H%M%S")
+                screenshot_path = SCREENSHOTS_DIR / f"failure_{ts_str}.png"
+                try:
+                    page.screenshot(path=str(screenshot_path), full_page=False)
+                    prune_old_screenshots()
+                except Exception:
+                    screenshot_path = None
+                context.close()
+                browser.close()
+                return CheckResult(
+                    success=False,
+                    reason=str(inner_exc),
+                    duration_sec=round(time.monotonic() - start_time, 2),
+                    final_url=page.url if not page.is_closed() else "",
+                    http_status=login_state["http_status"],
+                    screenshot_path=screenshot_path,
+                )
+
+    except Exception as exc:
+        return CheckResult(
+            success=False,
+            reason=f"خطأ أثناء تشغيل المتصفح أو الاتصال بالموقع: {exc}",
+            duration_sec=round(time.monotonic() - start_time, 2),
+            screenshot_path=screenshot_path,
+        )
+
+
+def auto_discover_telegram_chat_id(logger: logging.Logger, send_welcome: bool = True) -> Optional[str]:
+    """Automatically detect TELEGRAM_CHAT_ID from getUpdates once the user presses Start on the bot."""
+    load_dotenv(ENV_PATH, override=True)
+    if not str_to_bool(os.getenv("TELEGRAM_ENABLED"), default=True):
+        return None
+    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+    existing_chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+    if existing_chat_id:
+        return existing_chat_id
+    if not token:
+        return None
+
+    try:
+        resp = HTTP.get(f"https://api.telegram.org/bot{token}/getUpdates", params={"timeout": 2}, timeout=10)
+        if not resp.ok:
+            return None
+        data = resp.json()
+        results = data.get("result") or []
+        for upd in reversed(results):
+            msg = upd.get("message") or upd.get("channel_post") or upd.get("my_chat_member") or {}
+            chat = msg.get("chat", {})
+            if chat.get("id"):
+                chat_id = str(chat["id"])
+                chat_name = chat.get("first_name") or chat.get("title") or chat.get("username") or chat_id
+                save_telegram_env(token, chat_id)
+                load_dotenv(ENV_PATH, override=True)
+                logger.info("🎉 تم التقاط وحفظ Telegram Chat ID تلقائياً: %s (%s)", chat_id, chat_name)
+                if send_welcome:
+                    send_test_notification(logger)
+                return chat_id
+    except Exception as exc:
+        logger.debug("تعذر فحص getUpdates تلقائياً: %s", exc)
+    return None
+
+
+def send_telegram_alert(
+    message: str,
+    screenshot_path: Optional[Path],
+    logger: logging.Logger,
+) -> bool:
+    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+    chat_ids_raw = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+
+    if token and not chat_ids_raw:
+        discovered = auto_discover_telegram_chat_id(logger, send_welcome=False)
+        if discovered:
+            chat_ids_raw = discovered
+
+    if not token or not chat_ids_raw:
+        logger.warning(
+            "بانتظار الضغط على Start في بوت تليجرام لالتقاط TELEGRAM_CHAT_ID تلقائياً."
+        )
+        return False
+
+    chat_ids = [cid.strip() for cid in chat_ids_raw.split(",") if cid.strip()]
+    any_sent = False
+
+    for chat_id in chat_ids:
+        try:
+            resp = HTTP.post(
+                f"https://api.telegram.org/bot{token}/sendMessage",
+                json={
+                    "chat_id": chat_id,
+                    "text": message,
+                    "disable_web_page_preview": True,
+                },
+                timeout=15,
+            )
+            if resp.status_code == 200 and resp.json().get("ok"):
+                logger.info("تم إرسال إشعار Telegram بنجاح إلى chat_id=%s", chat_id)
+                any_sent = True
+            else:
+                logger.error("فشل إرسال رسالة Telegram إلى %s: %s", chat_id, resp.text)
+                continue
+
+            if screenshot_path and screenshot_path.exists():
+                with screenshot_path.open("rb") as img_file:
+                    photo_resp = HTTP.post(
+                        f"https://api.telegram.org/bot{token}/sendPhoto",
+                        data={"chat_id": chat_id, "caption": "📸 لقطة شاشة لحظة فشل تسجيل الدخول"},
+                        files={"photo": img_file},
+                        timeout=25,
+                    )
+                if not photo_resp.ok:
+                    logger.warning("تعذر إرفاق لقطة الشاشة في Telegram: %s", photo_resp.text)
+        except Exception as exc:
+            logger.error("خطأ أثناء الاتصال بـ Telegram API: %s", exc)
+
+    return any_sent
+
+
+def send_sms_alert(message: str, logger: logging.Logger) -> bool:
+    provider = os.getenv("SMS_PROVIDER", "twilio").strip().lower()
+    to_number = os.getenv("SMS_TO_NUMBER", "").strip()
+
+    if not to_number and provider in ("twilio", "smsmisr"):
+        logger.warning("لم يتم تحديد رقم الهاتف المستلم SMS_TO_NUMBER في ملف .env.")
+        return False
+
+    try:
+        if provider == "twilio":
+            sid = os.getenv("TWILIO_ACCOUNT_SID", "").strip()
+            auth_token = os.getenv("TWILIO_AUTH_TOKEN", "").strip()
+            from_number = os.getenv("TWILIO_FROM_NUMBER", "").strip()
+            if not (sid and auth_token and from_number):
+                logger.warning("بيانات Twilio غير مكتملة في ملف .env.")
+                return False
+
+            resp = HTTP.post(
+                f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Messages.json",
+                auth=(sid, auth_token),
+                data={"From": from_number, "To": to_number, "Body": message[:1500]},
+                timeout=15,
+            )
+            if resp.status_code in (200, 201):
+                logger.info("تم إرسال رسالة SMS عبر Twilio إلى %s", to_number)
+                return True
+            logger.error("فشل إرسال SMS عبر Twilio: %s", resp.text)
+            return False
+
+        if provider == "smsmisr":
+            env_mode = os.getenv("SMSMISR_ENVIRONMENT", "1").strip()
+            sms_user = os.getenv("SMSMISR_USERNAME", "").strip()
+            sms_pass = os.getenv("SMSMISR_PASSWORD", "").strip()
+            sender = os.getenv("SMSMISR_SENDER", "").strip()
+            if not (sms_user and sms_pass and sender):
+                logger.warning("بيانات SMSMisr غير مكتملة في ملف .env.")
+                return False
+
+            resp = HTTP.post(
+                "https://smsmisr.com/api/SMS/",
+                json={
+                    "environment": int(env_mode),
+                    "username": sms_user,
+                    "password": sms_pass,
+                    "sender": sender,
+                    "mobile": to_number.lstrip("+"),
+                    "language": 2,  # Arabic Unicode
+                    "message": message[:600],
+                },
+                timeout=15,
+            )
+            if resp.ok:
+                logger.info("تم إرسال رسالة SMS عبر SMSMisr إلى %s: %s", to_number, resp.text)
+                return True
+            logger.error("فشل إرسال SMS عبر SMSMisr: %s", resp.text)
+            return False
+
+        if provider == "webhook":
+            webhook_url = os.getenv("SMS_WEBHOOK_URL", "").strip()
+            if not webhook_url:
+                logger.warning("لم يتم ضبط SMS_WEBHOOK_URL في ملف .env.")
+                return False
+            resp = HTTP.post(
+                webhook_url,
+                json={"to": to_number, "message": message, "timestamp": datetime.now().isoformat()},
+                timeout=15,
+            )
+            if resp.ok:
+                logger.info("تم إرسال تنبيه عبر SMS Webhook بنجاح")
+                return True
+            logger.error("فشل إرسال SMS Webhook: %s", resp.text)
+            return False
+
+        logger.error("مزود SMS غير معروف: %s (استخدم twilio أو smsmisr أو webhook)", provider)
+        return False
+    except Exception as exc:
+        logger.error("خطأ أثناء إرسال SMS: %s", exc)
+        return False
+
+
+def dispatch_notifications(
+    message: str,
+    screenshot_path: Optional[Path],
+    logger: logging.Logger,
+) -> bool:
+    load_dotenv(ENV_PATH, override=True)
+    tg_enabled = str_to_bool(os.getenv("TELEGRAM_ENABLED"), default=True)
+    sms_enabled = str_to_bool(os.getenv("SMS_ENABLED"), default=False)
+
+    sent_any = False
+    if tg_enabled:
+        sent_any = send_telegram_alert(message, screenshot_path, logger) or sent_any
+    if sms_enabled:
+        sent_any = send_sms_alert(message, logger) or sent_any
+
+    if not tg_enabled and not sms_enabled:
+        logger.warning("جميع قنوات الإشعارات معطلة في .env (TELEGRAM_ENABLED=false و SMS_ENABLED=false)")
+    return sent_any
+
+
+def format_failure_alert(res: CheckResult, consecutive_failures: int) -> str:
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    username = os.getenv("RTA_USERNAME", "")
+    url = os.getenv("RTA_URL", "https://services.rta.gov.eg/")
+    lines = [
+        "🚨 تنبيه: فشل تسجيل الدخول إلى بوابة الضرائب العقارية",
+        f"🌐 الموقع: {url}",
+        f"👤 الحساب: {username}",
+        f"⏰ الوقت: {now_str}",
+        f"🔁 عدد المحاولات الفاشلة المتتالية: {consecutive_failures}",
+        f"⏱️ مدة الفحص: {res.duration_sec} ثانية",
+        f"❌ السبب: {res.reason}",
+    ]
+    if res.final_url:
+        lines.append(f"🔗 الرابط الأخير: {res.final_url}")
+    return "\n".join(lines)
+
+
+def format_recovery_alert(res: CheckResult, previous_failures: int) -> str:
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    username = os.getenv("RTA_USERNAME", "")
+    url = os.getenv("RTA_URL", "https://services.rta.gov.eg/")
+    return "\n".join(
+        [
+            "✅ عودة الخدمة: نجح تسجيل الدخول مجدداً إلى بوابة الضرائب العقارية",
+            f"🌐 الموقع: {url}",
+            f"👤 الحساب: {username}",
+            f"⏰ الوقت: {now_str}",
+            f"⏱️ مدة الفحص: {res.duration_sec} ثانية",
+            f"ℹ️ بعد {previous_failures} محاولة فاشلة سابقة.",
+        ]
+    )
+
+
+def interactive_telegram_setup(logger: logging.Logger) -> int:
+    load_dotenv(ENV_PATH, override=True)
+    print("\n=== إعداد ربط إشعارات تليجرام (Telegram Bot Setup) ===\n")
+    existing_token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+
+    if existing_token:
+        print(f"تم العثور على Bot Token حالي في .env: {existing_token[:10]}...{existing_token[-5:]}")
+        entered = input("اضغط Enter لاستخدامه، أو الصق Bot Token جديد من @BotFather: ").strip()
+        token = entered or existing_token
+    else:
+        print("خطوات سريعة للحصول على Bot Token:")
+        print("  1. افتح تطبيق تليجرام وابحث عن @BotFather")
+        print("  2. أرسل له الأمر /newbot واتبع التعليمات لإنشاء بوت")
+        print("  3. انسخ الـ HTTP API Token الذي سيعطيه لك والصقه هنا\n")
+        token = input("الصق TELEGRAM_BOT_TOKEN هنا: ").strip()
+
+    if not token:
+        print("❌ لم يتم إدخال التوكن.")
+        return 1
+
+    # Verify token via getMe
+    me_resp = HTTP.get(f"https://api.telegram.org/bot{token}/getMe", timeout=15)
+    if not me_resp.ok or not me_resp.json().get("ok"):
+        print(f"❌ التوكن غير صحيح! استجابة تليجرام: {me_resp.text}")
+        return 1
+
+    bot_username = me_resp.json()["result"].get("username", "")
+    print(f"\n✅ تم التحقق من البوت بنجاح: @{bot_username} (https://t.me/{bot_username})")
+    print(f"👉 الآن افتح الرابط https://t.me/{bot_username} في تليجرام واضغط Start (أو أرسل أي رسالة للبوت)...")
+    print("⏳ في انتظار رسالتك لمدة دقيقتين لالتقاط الـ Chat ID تلقائياً...")
+
+    # Clear offset boundary by inspecting latest update id if any
+    offset = None
+    init_updates = HTTP.get(f"https://api.telegram.org/bot{token}/getUpdates", timeout=15).json()
+    if init_updates.get("ok") and init_updates.get("result"):
+        # Check if there is already a message in recent updates!
+        last_upd = init_updates["result"][-1]
+        msg = last_upd.get("message") or last_upd.get("channel_post") or {}
+        existing_chat = msg.get("chat", {})
+        if existing_chat.get("id"):
+            chat_id = str(existing_chat["id"])
+            chat_title = existing_chat.get("first_name") or existing_chat.get("title") or chat_id
+            use_existing = input(
+                f"\nوجدنا محادثة جاهزة مع '{chat_title}' (Chat ID: {chat_id}). هل تريد استخدامها؟ [Y/n]: "
+            ).strip().lower()
+            if use_existing in ("", "y", "yes"):
+                save_telegram_env(token, chat_id)
+                send_test_notification(logger)
+                return 0
+        offset = last_upd["update_id"] + 1
+
+    deadline = time.monotonic() + 120
+    while time.monotonic() < deadline:
+        params: dict[str, Any] = {"timeout": 10}
+        if offset is not None:
+            params["offset"] = offset
+        upd_resp = HTTP.get(f"https://api.telegram.org/bot{token}/getUpdates", params=params, timeout=20).json()
+        for upd in upd_resp.get("result", []):
+            offset = upd["update_id"] + 1
+            msg = upd.get("message") or upd.get("channel_post") or {}
+            chat = msg.get("chat", {})
+            if chat.get("id"):
+                chat_id = str(chat["id"])
+                chat_name = chat.get("first_name") or chat.get("title") or chat_id
+                print(f"\n🎉 تم التقاط الـ Chat ID بنجاح: {chat_id} ({chat_name})")
+                save_telegram_env(token, chat_id)
+                send_test_notification(logger)
+                return 0
+        time.sleep(1)
+
+    print("\n⚠️ انتهت المهلة دون استلام رسالة على البوت. تأكد من فتح البوت والضغط على Start ثم أعد المحاولة.")
+    return 1
+
+
+def save_telegram_env(token: str, chat_id: str) -> None:
+    if not ENV_PATH.exists():
+        ENV_PATH.write_text("", encoding="utf-8")
+    set_key(str(ENV_PATH), "TELEGRAM_ENABLED", "true", quote_mode="never")
+    set_key(str(ENV_PATH), "TELEGRAM_BOT_TOKEN", token, quote_mode="never")
+    set_key(str(ENV_PATH), "TELEGRAM_CHAT_ID", chat_id, quote_mode="never")
+    if sys.stdout is not None:
+        print(f"💾 تم حفظ إعدادات تليجرام في الملف: {ENV_PATH}")
+
+
+def send_test_notification(logger: logging.Logger) -> int:
+    load_dotenv(ENV_PATH, override=True)
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    msg = (
+        "🔔 رسالة تجريبية: تم ربط أداة مراقبة بوابة الضرائب العقارية بنجاح!\n"
+        f"🌐 الموقع المراقَب: {os.getenv('RTA_URL', 'https://services.rta.gov.eg/')}\n"
+        f"👤 الحساب: {os.getenv('RTA_USERNAME', '')}\n"
+        f"⏱️ الفحص التلقائي: كل {int(os.getenv('CHECK_INTERVAL_SECONDS', '300')) // 60} دقائق\n"
+        f"⏰ وقت الاختبار: {now_str}"
+    )
+    ok = dispatch_notifications(msg, screenshot_path=None, logger=logger)
+    if ok:
+        logger.info("تم إرسال الإشعار التجريبي بنجاح!")
+        return 0
+    logger.error("لم يتم إرسال الإشعار التجريبي. تأكد من استكمال بيانات Telegram أو SMS في ملف .env")
+    return 1
+
+
+def load_state() -> dict[str, Any]:
+    try:
+        if STATE_PATH.exists():
+            return json.loads(STATE_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        pass
+    return {"consecutive_failures": 0}
+
+
+def save_state(consecutive_failures: int, last_ok: bool) -> None:
+    try:
+        LOGS_DIR.mkdir(parents=True, exist_ok=True)
+        STATE_PATH.write_text(
+            json.dumps(
+                {
+                    "consecutive_failures": consecutive_failures,
+                    "last_ok": last_ok,
+                    "updated_at": datetime.now().isoformat(timespec="seconds"),
+                },
+                ensure_ascii=False,
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+    except Exception:
+        pass
+
+
+def acquire_single_instance_lock(logger: logging.Logger) -> Optional[Any]:
+    """Prevent duplicate background daemon instances from running concurrently."""
+    LOGS_DIR.mkdir(parents=True, exist_ok=True)
+    lock_file = open(LOCK_PATH, "a+", encoding="utf-8")
+    if os.name == "nt":
+        import msvcrt
+
+        try:
+            lock_file.seek(0)
+            msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError:
+            logger.warning("توجد نسخة أخرى من أداة المراقبة تعمل بالفعل في الخلفية! سيتم الخروج لمنع التكرار.")
+            lock_file.close()
+            return None
+    lock_file.seek(0)
+    lock_file.truncate()
+    lock_file.write(str(os.getpid()))
+    lock_file.flush()
+    return lock_file
+
+
+def run_monitor_loop(logger: logging.Logger, once: bool = False) -> int:
+    lock_handle = None
+    if not once:
+        lock_handle = acquire_single_instance_lock(logger)
+        if lock_handle is None:
+            return 0
+        logger.info("🚀 بدأت أداة المراقبة في الخلفية (PID=%d)", os.getpid())
+
+    consecutive_failures = int(load_state().get("consecutive_failures", 0))
+
+    try:
+        while True:
+            load_dotenv(ENV_PATH, override=True)
+            interval = int(os.getenv("CHECK_INTERVAL_SECONDS", "300"))
+            alert_on_recovery = str_to_bool(os.getenv("ALERT_ON_RECOVERY"), default=True)
+
+            # Check if user recently pressed Start on the Telegram bot
+            if not os.getenv("TELEGRAM_CHAT_ID", "").strip():
+                auto_discover_telegram_chat_id(logger, send_welcome=True)
+
+            logger.info("بدء فحص تسجيل الدخول على %s ...", os.getenv("RTA_URL", "https://services.rta.gov.eg/"))
+            result = check_rta_login(logger)
+
+            if result.success:
+                logger.info("✅ نجح تسجيل الدخول (%s ثانية) -> %s", result.duration_sec, result.final_url)
+                if consecutive_failures > 0 and alert_on_recovery:
+                    recovery_msg = format_recovery_alert(result, consecutive_failures)
+                    dispatch_notifications(recovery_msg, screenshot_path=None, logger=logger)
+                consecutive_failures = 0
+                save_state(consecutive_failures=0, last_ok=True)
+                if once:
+                    return 0
+            else:
+                consecutive_failures += 1
+                save_state(consecutive_failures=consecutive_failures, last_ok=False)
+                logger.error(
+                    "❌ فشل تسجيل الدخول (المحاولة #%d، %s ثانية): %s",
+                    consecutive_failures,
+                    result.duration_sec,
+                    result.reason,
+                )
+                alert_msg = format_failure_alert(result, consecutive_failures)
+                dispatch_notifications(alert_msg, screenshot_path=result.screenshot_path, logger=logger)
+                if once:
+                    return 1
+
+            logger.info("الانتظار %d ثانية (%g دقيقة) حتى الفحص القادم...", interval, round(interval / 60, 2))
+            next_run = time.monotonic() + interval
+            while time.monotonic() < next_run:
+                # While TELEGRAM_CHAT_ID is not yet linked, poll getUpdates every 3s so Start works instantly
+                load_dotenv(ENV_PATH, override=True)
+                if not os.getenv("TELEGRAM_CHAT_ID", "").strip():
+                    auto_discover_telegram_chat_id(logger, send_welcome=True)
+                    sleep_chunk = min(3.0, max(0.5, next_run - time.monotonic()))
+                else:
+                    sleep_chunk = min(5.0, max(0.5, next_run - time.monotonic()))
+                time.sleep(sleep_chunk)
+    except KeyboardInterrupt:
+        logger.info("تم إيقاف أداة المراقبة بواسطة المستخدم.")
+        return 0
+    finally:
+        if lock_handle is not None:
+            try:
+                lock_handle.close()
+            except Exception:
+                pass
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="RTA Portal Login Health Monitor & Alert Tool")
+    parser.add_argument("--once", action="store_true", help="تشغيل فحص واحد فقط ثم الخروج")
+    parser.add_argument("--test-alert", action="store_true", help="إرسال إشعار تجريبي للتحقق من إعدادات Telegram / SMS")
+    parser.add_argument("--setup-telegram", action="store_true", help="معالج تفاعلي لربط بوت تليجرام واستخراج Chat ID تلقائياً")
+    args = parser.parse_args()
+
+    logger = setup_logging()
+
+    if args.setup_telegram:
+        return interactive_telegram_setup(logger)
+    if args.test_alert:
+        return send_test_notification(logger)
+
+    return run_monitor_loop(logger, once=args.once)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
