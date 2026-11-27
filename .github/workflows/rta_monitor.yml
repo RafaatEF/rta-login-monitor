@@ -1,4 +1,4 @@
-name: RTA Portal Login Monitor (Every 5 Minutes)
+name: RTA Portal Login Monitor (Every 30 Seconds)
 
 on:
   schedule:
@@ -12,7 +12,7 @@ concurrency:
 jobs:
   check-login:
     runs-on: ubuntu-latest
-    timeout-minutes: 4
+    timeout-minutes: 18
 
     steps:
       - name: Checkout repository
@@ -66,8 +66,9 @@ jobs:
           SMSMISR_SENDER: ${{ secrets.SMSMISR_SENDER }}
           SMS_WEBHOOK_URL: ${{ secrets.SMS_WEBHOOK_URL }}
           ALERT_ON_RECOVERY: "true"
+          CHECK_INTERVAL_SECONDS: "30"
           HEADLESS: "true"
-        run: python monitor.py --once
+        run: python monitor.py --duration 840
 
       - name: Save updated alert state
         if: always()

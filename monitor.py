@@ -138,23 +138,14 @@ def launch_browser(pw: Playwright, headless: bool, logger: logging.Logger) -> Br
     )
 
 
-def check_rta_login(logger: logging.Logger) -> CheckResult:
-    load_dotenv(ENV_PATH, override=True)
-
-    url = os.getenv("RTA_URL", "https://services.rta.gov.eg/").strip()
-    username = os.getenv("RTA_USERNAME", "").strip()
-    password = os.getenv("RTA_PASSWORD", "").strip()
-    timeout_sec = int(os.getenv("LOGIN_TIMEOUT_SECONDS", "45"))
-    headless = str_to_bool(os.getenv("HEADLESS"), default=True)
-
-    if not username or not password:
-        return CheckResult(
-            success=False,
-            reason="بيانات الدخول (RTA_USERNAME أو RTA_PASSWORD) غير موجودة في ملف .env",
-            duration_sec=0.0,
-        )
-
-    start_time = time.monotonic()
+def _run_check_with_browser(
+    browser: Browser,
+    url: str,
+    username: str,
+    password: str,
+    timeout_sec: int,
+    start_time: float,
+) -> CheckResult:
     conf_state: dict[str, Any] = {"ok": False, "status": None}
     login_state: dict[str, Any] = {"received": False, "http_status": None, "body": None}
 
@@ -176,182 +167,204 @@ def check_rta_login(logger: logging.Logger) -> CheckResult:
             pass
 
     screenshot_path: Optional[Path] = None
+    context = browser.new_context(
+        viewport={"width": VIEWPORT_WIDTH, "height": VIEWPORT_HEIGHT},
+        device_scale_factor=1,
+        locale="ar-EG",
+        timezone_id="Africa/Cairo",
+    )
+    page = context.new_page()
+    page.on("response", handle_response)
 
     try:
+        nav_resp = page.goto(url, wait_until="domcontentloaded", timeout=timeout_sec * 1000)
+        if nav_resp and nav_resp.status >= 400:
+            raise RuntimeError(f"الموقع أرجع كود خطأ HTTP {nav_resp.status} عند فتح الصفحة الرئيسية")
+
+        # 1. Wait for Flutter SPA to redirect to /login and load mobile config
+        boot_deadline = time.monotonic() + min(timeout_sec, 30)
+        while time.monotonic() < boot_deadline:
+            if "/login" in page.url and conf_state["ok"]:
+                break
+            page.wait_for_timeout(400)
+
+        if "/login" not in page.url:
+            raise RuntimeError(f"لم تفتح صفحة تسجيل الدخول (/login) في الوقت المحدد. الرابط الحالي: {page.url}")
+
+        if conf_state["status"] is not None and conf_state["status"] != 200:
+            raise RuntimeError(f"فشل تحميل إعدادات التشفير الأولية (getmobileconfp HTTP {conf_state['status']})")
+
+        # 2. Click phone input on Flutter canvas until input#tel-national mounts in flt-text-editing-host
+        phone_focused = False
+        for _ in range(10):
+            page.mouse.click(*PHONE_INPUT_COORDS)
+            try:
+                page.locator("flt-text-editing-host input").first.wait_for(state="attached", timeout=1200)
+                phone_focused = True
+                break
+            except PlaywrightTimeoutError:
+                page.wait_for_timeout(600)
+
+        if not phone_focused:
+            raise RuntimeError("تعذر تفعيل حقل رقم الهاتف داخل واجهة الموقع (Flutter Canvas)")
+
+        page.keyboard.press("Control+A")
+        page.keyboard.press("Backspace")
+        page.keyboard.type(username, delay=35)
+
+        # 3. Click password input on Flutter canvas and type password
+        pwd_focused = False
+        for _ in range(6):
+            page.mouse.click(*PASSWORD_INPUT_COORDS)
+            try:
+                page.locator('flt-text-editing-host input[type="password"]').first.wait_for(
+                    state="attached", timeout=1200
+                )
+                pwd_focused = True
+                break
+            except PlaywrightTimeoutError:
+                page.wait_for_timeout(400)
+
+        if not pwd_focused:
+            raise RuntimeError("تعذر تفعيل حقل كلمة المرور داخل واجهة الموقع")
+
+        page.keyboard.press("Control+A")
+        page.keyboard.press("Backspace")
+        page.keyboard.type(password, delay=35)
+
+        # 4. Submit login and wait for /be/retaapp/login response + /homePage navigation
+        login_state["received"] = False
+        login_state["http_status"] = None
+        login_state["body"] = None
+
+        page.mouse.click(*LOGIN_BUTTON_COORDS)
+
+        submit_deadline = time.monotonic() + timeout_sec
+        while time.monotonic() < submit_deadline:
+            if "/homePage" in page.url:
+                break
+            if login_state["received"]:
+                body = login_state["body"] or {}
+                status_code = str(body.get("status_code", ""))
+                if login_state["http_status"] != 200 or (status_code and status_code != "0"):
+                    page.wait_for_timeout(1000)
+                    break
+            page.wait_for_timeout(400)
+
+        if login_state["received"] and str((login_state["body"] or {}).get("status_code", "")) == "0":
+            route_deadline = time.monotonic() + 8.0
+            while "/homePage" not in page.url and time.monotonic() < route_deadline:
+                page.wait_for_timeout(300)
+
+        duration = round(time.monotonic() - start_time, 2)
+        final_url = page.url
+        http_status = login_state["http_status"]
+        body = login_state["body"] if isinstance(login_state["body"], dict) else {}
+        api_code = str(body.get("status_code")) if "status_code" in body else None
+        api_msg = (
+            body.get("status_message_ar")
+            or body.get("status_message")
+            or body.get("message")
+            or body.get("raw")
+        )
+
+        is_logged_in = ("/homePage" in final_url) or (http_status == 200 and api_code == "0")
+
+        if is_logged_in:
+            return CheckResult(
+                success=True,
+                reason="تم تسجيل الدخول بنجاح والوصول إلى الصفحة الرئيسية",
+                duration_sec=duration,
+                final_url=final_url,
+                api_status_code=api_code,
+                api_message=str(api_msg) if api_msg else "Login successful.",
+                http_status=http_status,
+            )
+
+        ts_str = datetime.now().strftime("%Y%m%d_%H%M%S")
+        screenshot_path = SCREENSHOTS_DIR / f"failure_{ts_str}.png"
+        try:
+            page.screenshot(path=str(screenshot_path), full_page=False)
+            prune_old_screenshots()
+        except Exception:
+            screenshot_path = None
+
+        if not login_state["received"]:
+            fail_reason = f"انتهت المهلة ({timeout_sec} ثانية) دون استجابة من خادم تسجيل الدخول (/be/retaapp/login)"
+        elif http_status != 200:
+            fail_reason = f"خادم تسجيل الدخول أرجع خطأ HTTP {http_status}" + (f" ({api_msg})" if api_msg else "")
+        else:
+            fail_reason = f"رفض تسجيل الدخول (status_code={api_code}): {api_msg or 'سبب غير معروف'}"
+
+        return CheckResult(
+            success=False,
+            reason=fail_reason,
+            duration_sec=duration,
+            final_url=final_url,
+            api_status_code=api_code,
+            api_message=str(api_msg) if api_msg else None,
+            http_status=http_status,
+            screenshot_path=screenshot_path,
+        )
+
+    except Exception as inner_exc:
+        ts_str = datetime.now().strftime("%Y%m%d_%H%M%S")
+        screenshot_path = SCREENSHOTS_DIR / f"failure_{ts_str}.png"
+        try:
+            page.screenshot(path=str(screenshot_path), full_page=False)
+            prune_old_screenshots()
+        except Exception:
+            screenshot_path = None
+        return CheckResult(
+            success=False,
+            reason=str(inner_exc),
+            duration_sec=round(time.monotonic() - start_time, 2),
+            final_url=page.url if not page.is_closed() else "",
+            http_status=login_state["http_status"],
+            screenshot_path=screenshot_path,
+        )
+    finally:
+        try:
+            context.close()
+        except Exception:
+            pass
+
+
+def check_rta_login(logger: logging.Logger, shared_browser: Optional[Browser] = None) -> CheckResult:
+    load_dotenv(ENV_PATH, override=True)
+
+    url = os.getenv("RTA_URL", "https://services.rta.gov.eg/").strip()
+    username = os.getenv("RTA_USERNAME", "").strip()
+    password = os.getenv("RTA_PASSWORD", "").strip()
+    timeout_sec = int(os.getenv("LOGIN_TIMEOUT_SECONDS", "45"))
+    headless = str_to_bool(os.getenv("HEADLESS"), default=True)
+
+    if not username or not password:
+        return CheckResult(
+            success=False,
+            reason="بيانات الدخول (RTA_USERNAME أو RTA_PASSWORD) غير موجودة في ملف .env",
+            duration_sec=0.0,
+        )
+
+    start_time = time.monotonic()
+    try:
+        if shared_browser is not None and shared_browser.is_connected():
+            return _run_check_with_browser(shared_browser, url, username, password, timeout_sec, start_time)
+
         with sync_playwright() as pw:
             browser = launch_browser(pw, headless=headless, logger=logger)
-            context = browser.new_context(
-                viewport={"width": VIEWPORT_WIDTH, "height": VIEWPORT_HEIGHT},
-                device_scale_factor=1,
-                locale="ar-EG",
-                timezone_id="Africa/Cairo",
-            )
-            page = context.new_page()
-            page.on("response", handle_response)
-
             try:
-                nav_resp = page.goto(url, wait_until="domcontentloaded", timeout=timeout_sec * 1000)
-                if nav_resp and nav_resp.status >= 400:
-                    raise RuntimeError(f"الموقع أرجع كود خطأ HTTP {nav_resp.status} عند فتح الصفحة الرئيسية")
-
-                # 1. Wait for Flutter SPA to redirect to /login and load mobile config
-                boot_deadline = time.monotonic() + min(timeout_sec, 30)
-                while time.monotonic() < boot_deadline:
-                    if "/login" in page.url and conf_state["ok"]:
-                        break
-                    page.wait_for_timeout(400)
-
-                if "/login" not in page.url:
-                    raise RuntimeError(f"لم تفتح صفحة تسجيل الدخول (/login) في الوقت المحدد. الرابط الحالي: {page.url}")
-
-                if conf_state["status"] is not None and conf_state["status"] != 200:
-                    raise RuntimeError(f"فشل تحميل إعدادات التشفير الأولية (getmobileconfp HTTP {conf_state['status']})")
-
-                # 2. Click phone input on Flutter canvas until input#tel-national mounts in flt-text-editing-host
-                phone_focused = False
-                for _ in range(10):
-                    page.mouse.click(*PHONE_INPUT_COORDS)
-                    try:
-                        page.locator("flt-text-editing-host input").first.wait_for(state="attached", timeout=1200)
-                        phone_focused = True
-                        break
-                    except PlaywrightTimeoutError:
-                        page.wait_for_timeout(600)
-
-                if not phone_focused:
-                    raise RuntimeError("تعذر تفعيل حقل رقم الهاتف داخل واجهة الموقع (Flutter Canvas)")
-
-                page.keyboard.press("Control+A")
-                page.keyboard.press("Backspace")
-                page.keyboard.type(username, delay=35)
-
-                # 3. Click password input on Flutter canvas and type password
-                pwd_focused = False
-                for _ in range(6):
-                    page.mouse.click(*PASSWORD_INPUT_COORDS)
-                    try:
-                        page.locator('flt-text-editing-host input[type="password"]').first.wait_for(
-                            state="attached", timeout=1200
-                        )
-                        pwd_focused = True
-                        break
-                    except PlaywrightTimeoutError:
-                        page.wait_for_timeout(400)
-
-                if not pwd_focused:
-                    raise RuntimeError("تعذر تفعيل حقل كلمة المرور داخل واجهة الموقع")
-
-                page.keyboard.press("Control+A")
-                page.keyboard.press("Backspace")
-                page.keyboard.type(password, delay=35)
-
-                # 4. Submit login and wait for /be/retaapp/login response + /homePage navigation
-                login_state["received"] = False
-                login_state["http_status"] = None
-                login_state["body"] = None
-
-                page.mouse.click(*LOGIN_BUTTON_COORDS)
-
-                submit_deadline = time.monotonic() + timeout_sec
-                while time.monotonic() < submit_deadline:
-                    if "/homePage" in page.url:
-                        break
-                    if login_state["received"]:
-                        body = login_state["body"] or {}
-                        status_code = str(body.get("status_code", ""))
-                        # If backend explicitly rejected login, stop waiting immediately
-                        if login_state["http_status"] != 200 or (status_code and status_code != "0"):
-                            page.wait_for_timeout(1000)
-                            break
-                    page.wait_for_timeout(400)
-
-                # Give SPA a short moment to complete route change if API returned status_code == "0"
-                if login_state["received"] and str((login_state["body"] or {}).get("status_code", "")) == "0":
-                    route_deadline = time.monotonic() + 8.0
-                    while "/homePage" not in page.url and time.monotonic() < route_deadline:
-                        page.wait_for_timeout(300)
-
-                duration = round(time.monotonic() - start_time, 2)
-                final_url = page.url
-                http_status = login_state["http_status"]
-                body = login_state["body"] if isinstance(login_state["body"], dict) else {}
-                api_code = str(body.get("status_code")) if "status_code" in body else None
-                api_msg = (
-                    body.get("status_message_ar")
-                    or body.get("status_message")
-                    or body.get("message")
-                    or body.get("raw")
-                )
-
-                is_logged_in = ("/homePage" in final_url) or (http_status == 200 and api_code == "0")
-
-                if is_logged_in:
-                    context.close()
+                return _run_check_with_browser(browser, url, username, password, timeout_sec, start_time)
+            finally:
+                try:
                     browser.close()
-                    return CheckResult(
-                        success=True,
-                        reason="تم تسجيل الدخول بنجاح والوصول إلى الصفحة الرئيسية",
-                        duration_sec=duration,
-                        final_url=final_url,
-                        api_status_code=api_code,
-                        api_message=str(api_msg) if api_msg else "Login successful.",
-                        http_status=http_status,
-                    )
-
-                # Login failed -> capture screenshot before closing
-                ts_str = datetime.now().strftime("%Y%m%d_%H%M%S")
-                screenshot_path = SCREENSHOTS_DIR / f"failure_{ts_str}.png"
-                try:
-                    page.screenshot(path=str(screenshot_path), full_page=False)
-                    prune_old_screenshots()
                 except Exception:
-                    screenshot_path = None
-
-                if not login_state["received"]:
-                    fail_reason = f"انتهت المهلة ({timeout_sec} ثانية) دون استجابة من خادم تسجيل الدخول (/be/retaapp/login)"
-                elif http_status != 200:
-                    fail_reason = f"خادم تسجيل الدخول أرجع خطأ HTTP {http_status}" + (f" ({api_msg})" if api_msg else "")
-                else:
-                    fail_reason = f"رفض تسجيل الدخول (status_code={api_code}): {api_msg or 'سبب غير معروف'}"
-
-                context.close()
-                browser.close()
-                return CheckResult(
-                    success=False,
-                    reason=fail_reason,
-                    duration_sec=duration,
-                    final_url=final_url,
-                    api_status_code=api_code,
-                    api_message=str(api_msg) if api_msg else None,
-                    http_status=http_status,
-                    screenshot_path=screenshot_path,
-                )
-
-            except Exception as inner_exc:
-                ts_str = datetime.now().strftime("%Y%m%d_%H%M%S")
-                screenshot_path = SCREENSHOTS_DIR / f"failure_{ts_str}.png"
-                try:
-                    page.screenshot(path=str(screenshot_path), full_page=False)
-                    prune_old_screenshots()
-                except Exception:
-                    screenshot_path = None
-                context.close()
-                browser.close()
-                return CheckResult(
-                    success=False,
-                    reason=str(inner_exc),
-                    duration_sec=round(time.monotonic() - start_time, 2),
-                    final_url=page.url if not page.is_closed() else "",
-                    http_status=login_state["http_status"],
-                    screenshot_path=screenshot_path,
-                )
-
+                    pass
     except Exception as exc:
         return CheckResult(
             success=False,
             reason=f"خطأ أثناء تشغيل المتصفح أو الاتصال بالموقع: {exc}",
             duration_sec=round(time.monotonic() - start_time, 2),
-            screenshot_path=screenshot_path,
         )
 
 
@@ -816,71 +829,103 @@ def acquire_single_instance_lock(logger: logging.Logger) -> Optional[Any]:
     return lock_file
 
 
-def run_monitor_loop(logger: logging.Logger, once: bool = False) -> int:
+def run_monitor_loop(
+    logger: logging.Logger,
+    once: bool = False,
+    max_duration_sec: Optional[int] = None,
+) -> int:
     lock_handle = None
     if not once:
         lock_handle = acquire_single_instance_lock(logger)
         if lock_handle is None:
             return 0
-        logger.info("🚀 بدأت أداة المراقبة في الخلفية (PID=%d)", os.getpid())
+        logger.info("🚀 بدأت أداة المراقبة (PID=%d)", os.getpid())
 
     consecutive_failures = int(load_state().get("consecutive_failures", 0))
+    loop_deadline = (time.monotonic() + max_duration_sec) if max_duration_sec else None
+    last_exit_code = 0
 
     try:
-        while True:
+        with sync_playwright() as pw:
             load_dotenv(ENV_PATH, override=True)
-            interval = int(os.getenv("CHECK_INTERVAL_SECONDS", "300"))
-            alert_on_recovery = str_to_bool(os.getenv("ALERT_ON_RECOVERY"), default=True)
+            headless = str_to_bool(os.getenv("HEADLESS"), default=True)
+            shared_browser: Optional[Browser] = None
 
-            # Check if user recently pressed Start on the Telegram bot
-            if not os.getenv("TELEGRAM_CHAT_ID", "").strip():
-                auto_discover_telegram_chat_id(logger, send_welcome=True)
-
-            logger.info("بدء فحص تسجيل الدخول على %s ...", os.getenv("RTA_URL", "https://services.rta.gov.eg/"))
-            result = check_rta_login(logger)
-
-            if result.success:
-                logger.info("✅ نجح تسجيل الدخول (%s ثانية) -> %s", result.duration_sec, result.final_url)
-                if consecutive_failures > 0 and alert_on_recovery:
-                    recovery_msg = format_recovery_alert(result, consecutive_failures)
-                    dispatch_notifications(recovery_msg, screenshot_path=None, logger=logger, include_sms=False)
-                consecutive_failures = 0
-                save_state(consecutive_failures=0, last_ok=True)
-                if once:
-                    return 0
-            else:
-                consecutive_failures += 1
-                save_state(consecutive_failures=consecutive_failures, last_ok=False)
-                logger.error(
-                    "❌ فشل تسجيل الدخول (المحاولة #%d، %s ثانية): %s",
-                    consecutive_failures,
-                    result.duration_sec,
-                    result.reason,
-                )
-                alert_msg = format_failure_alert(result, consecutive_failures)
-                sms_only_first = str_to_bool(os.getenv("SMS_ONLY_FIRST_FAILURE"), default=True)
-                should_send_sms = (consecutive_failures == 1) if sms_only_first else True
-                dispatch_notifications(
-                    alert_msg,
-                    screenshot_path=result.screenshot_path,
-                    logger=logger,
-                    sms_message=alert_msg,
-                    include_sms=should_send_sms,
-                )
-                if once:
-                    return 1
-
-            logger.info("الانتظار %d ثانية (%g دقيقة) حتى الفحص القادم...", interval, round(interval / 60, 2))
-            next_run = time.monotonic() + interval
-            while time.monotonic() < next_run:
-                # While TELEGRAM_CHAT_ID is not yet linked, poll getUpdates every 3s so Start works instantly
+            while True:
+                cycle_start = time.monotonic()
                 load_dotenv(ENV_PATH, override=True)
+                interval = int((os.getenv("CHECK_INTERVAL_SECONDS") or "30").strip() or "30")
+                alert_on_recovery = str_to_bool(os.getenv("ALERT_ON_RECOVERY"), default=True)
+
                 if not os.getenv("TELEGRAM_CHAT_ID", "").strip():
                     auto_discover_telegram_chat_id(logger, send_welcome=True)
-                    sleep_chunk = min(3.0, max(0.5, next_run - time.monotonic()))
+
+                if shared_browser is None or not shared_browser.is_connected():
+                    try:
+                        shared_browser = launch_browser(pw, headless=headless, logger=logger)
+                    except Exception as exc:
+                        logger.warning("تعذر فتح المتصفح المشترك، سيتم المحاولة الفردية: %s", exc)
+                        shared_browser = None
+
+                logger.info("بدء فحص تسجيل الدخول على %s ...", os.getenv("RTA_URL", "https://services.rta.gov.eg/"))
+                result = check_rta_login(logger, shared_browser=shared_browser)
+
+                if result.success:
+                    logger.info("✅ نجح تسجيل الدخول (%s ثانية) -> %s", result.duration_sec, result.final_url)
+                    if consecutive_failures > 0 and alert_on_recovery:
+                        recovery_msg = format_recovery_alert(result, consecutive_failures)
+                        dispatch_notifications(recovery_msg, screenshot_path=None, logger=logger, include_sms=False)
+                    consecutive_failures = 0
+                    save_state(consecutive_failures=0, last_ok=True)
+                    last_exit_code = 0
+                    if once:
+                        break
                 else:
-                    sleep_chunk = min(5.0, max(0.5, next_run - time.monotonic()))
-                time.sleep(sleep_chunk)
+                    consecutive_failures += 1
+                    save_state(consecutive_failures=consecutive_failures, last_ok=False)
+                    last_exit_code = 1
+                    logger.error(
+                        "❌ فشل تسجيل الدخول (المحاولة #%d، %s ثانية): %s",
+                        consecutive_failures,
+                        result.duration_sec,
+                        result.reason,
+                    )
+                    alert_msg = format_failure_alert(result, consecutive_failures)
+                    sms_only_first = str_to_bool(os.getenv("SMS_ONLY_FIRST_FAILURE"), default=True)
+                    should_send_sms = (consecutive_failures == 1) if sms_only_first else True
+                    dispatch_notifications(
+                        alert_msg,
+                        screenshot_path=result.screenshot_path,
+                        logger=logger,
+                        sms_message=alert_msg,
+                        include_sms=should_send_sms,
+                    )
+                    if once:
+                        break
+
+                # Schedule next check on strict cadence (e.g. every 30s start-to-start, minimum 3s pause)
+                next_run = max(time.monotonic() + 3.0, cycle_start + interval)
+                if loop_deadline is not None and next_run >= loop_deadline:
+                    logger.info("انتهت دورة التشغيل المحددة (%s ثانية) بنجاح.", max_duration_sec)
+                    break
+
+                wait_sec = round(next_run - time.monotonic(), 1)
+                logger.info("الانتظار %s ثانية حتى الفحص القادم (كل %d ثانية)...", wait_sec, interval)
+                while time.monotonic() < next_run:
+                    load_dotenv(ENV_PATH, override=True)
+                    if not os.getenv("TELEGRAM_CHAT_ID", "").strip():
+                        auto_discover_telegram_chat_id(logger, send_welcome=True)
+                        sleep_chunk = min(3.0, max(0.2, next_run - time.monotonic()))
+                    else:
+                        sleep_chunk = min(2.0, max(0.2, next_run - time.monotonic()))
+                    time.sleep(sleep_chunk)
+
+            if shared_browser is not None:
+                try:
+                    shared_browser.close()
+                except Exception:
+                    pass
+        return last_exit_code
     except KeyboardInterrupt:
         logger.info("تم إيقاف أداة المراقبة بواسطة المستخدم.")
         return 0
@@ -895,6 +940,12 @@ def run_monitor_loop(logger: logging.Logger, once: bool = False) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description="RTA Portal Login Health Monitor & Alert Tool")
     parser.add_argument("--once", action="store_true", help="تشغيل فحص واحد فقط ثم الخروج")
+    parser.add_argument(
+        "--duration",
+        type=int,
+        default=None,
+        help="تشغيل الفحص المتكرر (مثلاً كل 30 ثانية) لمدة محددة بالثواني ثم الخروج (مناسب لـ GitHub Actions)",
+    )
     parser.add_argument("--test-alert", action="store_true", help="إرسال إشعار تجريبي للتحقق من إعدادات Telegram / SMS")
     parser.add_argument("--setup-telegram", action="store_true", help="معالج تفاعلي لربط بوت تليجرام واستخراج Chat ID تلقائياً")
     args = parser.parse_args()
@@ -906,7 +957,7 @@ def main() -> int:
     if args.test_alert:
         return send_test_notification(logger)
 
-    return run_monitor_loop(logger, once=args.once)
+    return run_monitor_loop(logger, once=args.once, max_duration_sec=args.duration)
 
 
 if __name__ == "__main__":
