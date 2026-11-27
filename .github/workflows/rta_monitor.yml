@@ -59,6 +59,13 @@ jobs:
           VONAGE_API_KEY: ${{ secrets.VONAGE_API_KEY }}
           VONAGE_API_SECRET: ${{ secrets.VONAGE_API_SECRET }}
           VONAGE_FROM: ${{ secrets.VONAGE_FROM }}
+          TELEGRAM_CALL_ENABLED: ${{ secrets.TELEGRAM_CALL_ENABLED }}
+          CALLMEBOT_TELEGRAM_USERS: ${{ secrets.CALLMEBOT_TELEGRAM_USERS }}
+          PHONE_CALL_ENABLED: ${{ secrets.PHONE_CALL_ENABLED }}
+          VOICE_CALL_PROVIDER: ${{ secrets.VOICE_CALL_PROVIDER }}
+          VONAGE_APPLICATION_ID: ${{ secrets.VONAGE_APPLICATION_ID }}
+          VONAGE_PRIVATE_KEY_B64: ${{ secrets.VONAGE_PRIVATE_KEY_B64 }}
+          VONAGE_VOICE_FROM: ${{ secrets.VONAGE_VOICE_FROM }}
           TWILIO_ACCOUNT_SID: ${{ secrets.TWILIO_ACCOUNT_SID }}
           TWILIO_AUTH_TOKEN: ${{ secrets.TWILIO_AUTH_TOKEN }}
           TWILIO_FROM_NUMBER: ${{ secrets.TWILIO_FROM_NUMBER }}

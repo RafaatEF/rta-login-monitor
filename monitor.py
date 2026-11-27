@@ -25,6 +25,10 @@ import sys
 import threading
 import time
 from typing import Any, Optional
+import uuid
+
+import base64
+import jwt
 
 from dotenv import load_dotenv, set_key
 from playwright.sync_api import (
@@ -727,6 +731,133 @@ def send_sms_alert(message: str, logger: logging.Logger) -> bool:
         return False
 
 
+def send_telegram_voice_call(message: str, logger: logging.Logger) -> bool:
+    """Ring Telegram app with an incoming voice call via CallMeBot (100% Free Unlimited)."""
+    users_raw = (os.getenv("CALLMEBOT_TELEGRAM_USERS") or "").strip()
+    if not users_raw:
+        return False
+
+    users = [u.strip() for u in users_raw.split(",") if u.strip()]
+    voice_lang = (os.getenv("CALLMEBOT_VOICE_LANG") or "en-US-Standard-C").strip() or "en-US-Standard-C"
+    any_ok = False
+
+    for user in users:
+        target = user if (user.startswith("@") or user.startswith("+")) else f"@{user}"
+        try:
+            resp = HTTP.get(
+                "http://api.callmebot.com/start.php",
+                params={
+                    "user": target,
+                    "text": message[:240],
+                    "lang": voice_lang,
+                    "rpt": "2",
+                    "cc": "no",
+                    "timeout": "45",
+                },
+                timeout=20,
+            )
+            body_txt = resp.text[:300]
+            if resp.ok and ("Call" in body_txt or "Queued" in body_txt or "Success" in body_txt or "line" in body_txt.lower()):
+                logger.info("📞 تم بدء مكالمة صوتية على تليجرام عبر CallMeBot إلى %s", target)
+                any_ok = True
+            elif "not authorized" in body_txt.lower() or "authorize" in body_txt.lower():
+                logger.warning("📞 يلزم الضغط على Start مرة واحدة في @CallMeBot_txtbot لتفعيل مكالمات تليجرام لـ %s", target)
+            else:
+                logger.info("📞 استجابة مكالمة تليجرام (%s): %s", target, body_txt.strip())
+                any_ok = resp.ok or any_ok
+        except Exception as exc:
+            logger.error("خطأ أثناء بدء مكالمة تليجرام لـ %s: %s", target, exc)
+    return any_ok
+
+
+def send_phone_voice_call(message: str, logger: logging.Logger) -> bool:
+    """Place a real cellular TTS voice call via Vonage Voice API or Twilio Voice API."""
+    provider = (os.getenv("VOICE_CALL_PROVIDER") or "vonage").strip().lower() or "vonage"
+    to_numbers_raw = (os.getenv("VOICE_TO_NUMBER") or os.getenv("SMS_TO_NUMBER") or "").strip()
+    recipients = [
+        (num.strip() if num.strip().startswith("+") else f"+{num.strip()}")
+        for num in to_numbers_raw.split(",")
+        if num.strip()
+    ]
+    if not recipients:
+        return False
+
+    spoken_text = f"{message}. Repeating: {message}."
+
+    try:
+        if provider == "vonage":
+            app_id = (os.getenv("VONAGE_APPLICATION_ID") or "").strip()
+            priv_b64 = (os.getenv("VONAGE_PRIVATE_KEY_B64") or "").strip()
+            if not (app_id and priv_b64):
+                logger.warning("بيانات مكالمات Vonage الصوتية غير مكتملة (VONAGE_APPLICATION_ID / VONAGE_PRIVATE_KEY_B64).")
+                return False
+
+            priv_pem = base64.b64decode(priv_b64).decode("utf-8")
+            now_int = int(time.time())
+            token_jwt = jwt.encode(
+                {
+                    "application_id": app_id,
+                    "iat": now_int,
+                    "exp": now_int + 300,
+                    "jti": str(uuid.uuid4()),
+                },
+                priv_pem,
+                algorithm="RS256",
+            )
+            voice_from = (os.getenv("VONAGE_VOICE_FROM") or "").strip()
+            headers = {"Authorization": f"Bearer {token_jwt}", "Content-Type": "application/json"}
+
+            any_ok = False
+            for rec in recipients:
+                payload: dict[str, Any] = {
+                    "to": [{"type": "phone", "number": rec.lstrip("+")}],
+                    "ncco": [{"action": "talk", "text": spoken_text, "language": "en-US"}],
+                }
+                if voice_from:
+                    payload["from"] = {"type": "phone", "number": voice_from.lstrip("+")}
+                else:
+                    payload["random_phone_number"] = True
+
+                resp = HTTP.post("https://api.nexmo.com/v1/calls", headers=headers, json=payload, timeout=20)
+                if resp.status_code >= 400 and not voice_from:
+                    payload.pop("random_phone_number", None)
+                    payload["from"] = {"type": "phone", "number": rec.lstrip("+")}
+                    resp = HTTP.post("https://api.nexmo.com/v1/calls", headers=headers, json=payload, timeout=20)
+
+                if resp.status_code in (200, 201):
+                    logger.info("☎️ تم بدء مكالمة هاتفية حقيقية عبر Vonage إلى %s", rec)
+                    any_ok = True
+                else:
+                    logger.error("فشل بدء مكالمة هاتفية عبر Vonage إلى %s (%d): %s", rec, resp.status_code, resp.text)
+            return any_ok
+
+        if provider == "twilio":
+            sid = (os.getenv("TWILIO_ACCOUNT_SID") or "").strip()
+            auth_token = (os.getenv("TWILIO_AUTH_TOKEN") or "").strip()
+            from_number = (os.getenv("TWILIO_FROM_NUMBER") or "").strip()
+            if not (sid and auth_token and from_number):
+                return False
+
+            any_ok = False
+            twiml = f"<Response><Say language='en-US' loop='2'>{message}</Say></Response>"
+            for rec in recipients:
+                resp = HTTP.post(
+                    f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Calls.json",
+                    auth=(sid, auth_token),
+                    data={"From": from_number, "To": rec, "Twiml": twiml},
+                    timeout=20,
+                )
+                if resp.status_code in (200, 201):
+                    logger.info("☎️ تم بدء مكالمة هاتفية عبر Twilio إلى %s", rec)
+                    any_ok = True
+                else:
+                    logger.error("فشل مكالمة Twilio إلى %s: %s", rec, resp.text)
+            return any_ok
+    except Exception as exc:
+        logger.error("خطأ أثناء إجراء المكالمة الهاتفية: %s", exc)
+    return False
+
+
 def dispatch_notifications(
     message: str,
     screenshot_path: Optional[Path],
@@ -737,14 +868,20 @@ def dispatch_notifications(
     load_dotenv(ENV_PATH, override=True)
     tg_enabled = str_to_bool(os.getenv("TELEGRAM_ENABLED"), default=True)
     sms_enabled = str_to_bool(os.getenv("SMS_ENABLED"), default=False) and include_sms
+    tg_call_enabled = str_to_bool(os.getenv("TELEGRAM_CALL_ENABLED"), default=False) and include_sms
+    phone_call_enabled = str_to_bool(os.getenv("PHONE_CALL_ENABLED"), default=False) and include_sms
 
     sent_any = False
     if tg_enabled:
         sent_any = send_telegram_alert(message, screenshot_path, logger) or sent_any
     if sms_enabled:
         sent_any = send_sms_alert(sms_message or message, logger) or sent_any
+    if tg_call_enabled:
+        sent_any = send_telegram_voice_call(sms_message or message, logger) or sent_any
+    if phone_call_enabled:
+        sent_any = send_phone_voice_call(sms_message or message, logger) or sent_any
 
-    if not tg_enabled and not sms_enabled:
+    if not (tg_enabled or sms_enabled or tg_call_enabled or phone_call_enabled):
         logger.warning("جميع قنوات الإشعارات معطلة في الإعدادات")
     return sent_any
 
