@@ -1,13 +1,20 @@
 #!/usr/bin/env python3
 """
-RTA Portal Login Monitor & Alert Tool
-يراقب تسجيل الدخول إلى بوابة خدمات مصلحة الضرائب العقارية (https://services.rta.gov.eg/)
-كل 5 دقائق ويرسل تنبيه فوري عبر Telegram و/أو SMS في حال فشل تسجيل الدخول.
+RTA Portal Enterprise Login Monitor & Alert Tool (TaxOps Edition)
+يراقب بوابة مصلحة الضرائب العقارية (https://services.rta.gov.eg/) كل 30 ثانية مع:
+1. إعادة محاولة تأكيدية فورية (Instant Retry) لمنع الإنذارات الكاذبة
+2. إنذار مبكر ببطء تسجيل الدخول (Slow Login Warning)
+3. فحص سلامة خدمات ما بعد الدخول (Post-Login APIs: config & getlookups)
+4. تقرير يومي صباحي بالإتاحة والـ SLA الساعة 9:00 صباحاً
+5. أوامر تفاعلية لبوت تليجرام (/status, /check, /report, /chatid, /help) ودعم الجروبات
+6. تنبيهات Telegram (مع لقطة شاشة) + SMS محمية الحصة
 """
 
 from __future__ import annotations
 
 import argparse
+from dataclasses import dataclass
+from datetime import datetime
 import json
 import logging
 from logging.handlers import RotatingFileHandler
@@ -16,14 +23,18 @@ from pathlib import Path
 import ssl
 import sys
 import time
-from dataclasses import dataclass
-from datetime import datetime
 from typing import Any, Optional
 
+from dotenv import load_dotenv, set_key
+from playwright.sync_api import (
+    Browser,
+    Playwright,
+    Response,
+    TimeoutError as PlaywrightTimeoutError,
+    sync_playwright,
+)
 import requests
 from requests.adapters import HTTPAdapter
-from dotenv import load_dotenv, set_key
-from playwright.sync_api import Browser, Playwright, Response, TimeoutError as PlaywrightTimeoutError, sync_playwright
 
 # Ensure UTF-8 output on Windows consoles
 if hasattr(sys.stdout, "reconfigure"):
@@ -73,6 +84,7 @@ class CheckResult:
     api_message: Optional[str] = None
     http_status: Optional[int] = None
     screenshot_path: Optional[Path] = None
+    post_login_apis_ok: bool = True
 
 
 def setup_logging() -> logging.Logger:
@@ -93,8 +105,8 @@ def setup_logging() -> logging.Logger:
         encoding="utf-8",
     )
     file_handler.setFormatter(fmt)
-
     logger.addHandler(file_handler)
+
     if sys.stdout is not None:
         console_handler = logging.StreamHandler(sys.stdout)
         console_handler.setFormatter(fmt)
@@ -110,7 +122,7 @@ def str_to_bool(val: Optional[str], default: bool = False) -> bool:
 
 def prune_old_screenshots(keep: int = 20) -> None:
     try:
-        files = sorted(SCREENSHOTS_DIR.glob("failure_*.png"), key=lambda p: p.stat().st_mtime, reverse=True)
+        files = sorted(SCREENSHOTS_DIR.glob("*.png"), key=lambda p: p.stat().st_mtime, reverse=True)
         for old_file in files[keep:]:
             old_file.unlink(missing_ok=True)
     except Exception:
@@ -119,18 +131,16 @@ def prune_old_screenshots(keep: int = 20) -> None:
 
 def launch_browser(pw: Playwright, headless: bool, logger: logging.Logger) -> Browser:
     """Launch installed Google Chrome or Microsoft Edge first, falling back to bundled Chromium."""
+    browser_args = [
+        "--no-sandbox",
+        "--disable-blink-features=AutomationControlled",
+        "--disable-dev-shm-usage",
+    ]
     for channel in ("chrome", "msedge", None):
         try:
             if channel:
-                return pw.chromium.launch(
-                    channel=channel,
-                    headless=headless,
-                    args=["--no-sandbox", "--disable-blink-features=AutomationControlled", "--disable-dev-shm-usage"],
-                )
-            return pw.chromium.launch(
-                headless=headless,
-                args=["--no-sandbox", "--disable-blink-features=AutomationControlled", "--disable-dev-shm-usage"],
-            )
+                return pw.chromium.launch(channel=channel, headless=headless, args=browser_args)
+            return pw.chromium.launch(headless=headless, args=browser_args)
         except Exception as exc:
             logger.debug("Could not launch browser channel=%s: %s", channel, exc)
     raise RuntimeError(
@@ -145,9 +155,11 @@ def _run_check_with_browser(
     password: str,
     timeout_sec: int,
     start_time: float,
+    capture_success_screenshot: bool = False,
 ) -> CheckResult:
     conf_state: dict[str, Any] = {"ok": False, "status": None}
     login_state: dict[str, Any] = {"received": False, "http_status": None, "body": None}
+    post_login_state: dict[str, Any] = {"config_status": None, "lookups_status": None, "errors": []}
 
     def handle_response(resp: Response) -> None:
         resp_url = resp.url
@@ -163,6 +175,22 @@ def _run_check_with_browser(
                     login_state["body"] = resp.json()
                 except Exception:
                     login_state["body"] = {"raw": resp.text()[:500]}
+            elif "/be/retaapp/config" in resp_url:
+                post_login_state["config_status"] = resp.status
+                if resp.status >= 400:
+                    post_login_state["errors"].append(f"config HTTP {resp.status}")
+            elif "/be/retaapp/getlookups" in resp_url:
+                post_login_state["lookups_status"] = resp.status
+                if resp.status >= 400:
+                    post_login_state["errors"].append(f"getlookups HTTP {resp.status}")
+                else:
+                    try:
+                        lk_body = resp.json()
+                        lk_code = str(lk_body.get("status_code", "0"))
+                        if lk_code not in ("0", ""):
+                            post_login_state["errors"].append(f"getlookups status_code={lk_code}")
+                    except Exception:
+                        pass
         except Exception:
             pass
 
@@ -236,6 +264,9 @@ def _run_check_with_browser(
         login_state["received"] = False
         login_state["http_status"] = None
         login_state["body"] = None
+        post_login_state["config_status"] = None
+        post_login_state["lookups_status"] = None
+        post_login_state["errors"] = []
 
         page.mouse.click(*LOGIN_BUTTON_COORDS)
 
@@ -256,6 +287,14 @@ def _run_check_with_browser(
             while "/homePage" not in page.url and time.monotonic() < route_deadline:
                 page.wait_for_timeout(300)
 
+        # 5. Post-login core API verification (config & getlookups) once on /homePage
+        if "/homePage" in page.url and str_to_bool(os.getenv("VERIFY_POST_LOGIN_APIS"), default=True):
+            post_deadline = time.monotonic() + 2.5
+            while time.monotonic() < post_deadline:
+                if post_login_state["config_status"] is not None and post_login_state["lookups_status"] is not None:
+                    break
+                page.wait_for_timeout(250)
+
         duration = round(time.monotonic() - start_time, 2)
         final_url = page.url
         http_status = login_state["http_status"]
@@ -268,19 +307,33 @@ def _run_check_with_browser(
             or body.get("raw")
         )
 
-        is_logged_in = ("/homePage" in final_url) or (http_status == 200 and api_code == "0")
+        post_errors = post_login_state["errors"]
+        is_logged_in = (("/homePage" in final_url) or (http_status == 200 and api_code == "0")) and not post_errors
 
         if is_logged_in:
+            if capture_success_screenshot:
+                ts_str = datetime.now().strftime("%Y%m%d_%H%M%S")
+                screenshot_path = SCREENSHOTS_DIR / f"live_{ts_str}.png"
+                try:
+                    page.wait_for_timeout(600)
+                    page.screenshot(path=str(screenshot_path), full_page=False)
+                    prune_old_screenshots()
+                except Exception:
+                    screenshot_path = None
+
             return CheckResult(
                 success=True,
-                reason="تم تسجيل الدخول بنجاح والوصول إلى الصفحة الرئيسية",
+                reason="تم تسجيل الدخول وفحص خدمات البوابة بنجاح",
                 duration_sec=duration,
                 final_url=final_url,
                 api_status_code=api_code,
                 api_message=str(api_msg) if api_msg else "Login successful.",
                 http_status=http_status,
+                screenshot_path=screenshot_path,
+                post_login_apis_ok=True,
             )
 
+        # Capture failure screenshot before closing context
         ts_str = datetime.now().strftime("%Y%m%d_%H%M%S")
         screenshot_path = SCREENSHOTS_DIR / f"failure_{ts_str}.png"
         try:
@@ -289,7 +342,9 @@ def _run_check_with_browser(
         except Exception:
             screenshot_path = None
 
-        if not login_state["received"]:
+        if post_errors:
+            fail_reason = f"نجح الدخول لكن فشلت خدمات البوابة الداخلية ({', '.join(post_errors)})"
+        elif not login_state["received"]:
             fail_reason = f"انتهت المهلة ({timeout_sec} ثانية) دون استجابة من خادم تسجيل الدخول (/be/retaapp/login)"
         elif http_status != 200:
             fail_reason = f"خادم تسجيل الدخول أرجع خطأ HTTP {http_status}" + (f" ({api_msg})" if api_msg else "")
@@ -305,6 +360,7 @@ def _run_check_with_browser(
             api_message=str(api_msg) if api_msg else None,
             http_status=http_status,
             screenshot_path=screenshot_path,
+            post_login_apis_ok=not bool(post_errors),
         )
 
     except Exception as inner_exc:
@@ -330,31 +386,51 @@ def _run_check_with_browser(
             pass
 
 
-def check_rta_login(logger: logging.Logger, shared_browser: Optional[Browser] = None) -> CheckResult:
+def check_rta_login(
+    logger: logging.Logger,
+    shared_browser: Optional[Browser] = None,
+    capture_success_screenshot: bool = False,
+) -> CheckResult:
     load_dotenv(ENV_PATH, override=True)
 
     url = os.getenv("RTA_URL", "https://services.rta.gov.eg/").strip()
     username = os.getenv("RTA_USERNAME", "").strip()
     password = os.getenv("RTA_PASSWORD", "").strip()
-    timeout_sec = int(os.getenv("LOGIN_TIMEOUT_SECONDS", "45"))
+    timeout_sec = int((os.getenv("LOGIN_TIMEOUT_SECONDS") or "45").strip() or "45")
     headless = str_to_bool(os.getenv("HEADLESS"), default=True)
 
     if not username or not password:
         return CheckResult(
             success=False,
-            reason="بيانات الدخول (RTA_USERNAME أو RTA_PASSWORD) غير موجودة في ملف .env",
+            reason="بيانات الدخول (RTA_USERNAME أو RTA_PASSWORD) غير موجودة في الإعدادات",
             duration_sec=0.0,
         )
 
     start_time = time.monotonic()
     try:
         if shared_browser is not None and shared_browser.is_connected():
-            return _run_check_with_browser(shared_browser, url, username, password, timeout_sec, start_time)
+            return _run_check_with_browser(
+                shared_browser,
+                url,
+                username,
+                password,
+                timeout_sec,
+                start_time,
+                capture_success_screenshot=capture_success_screenshot,
+            )
 
         with sync_playwright() as pw:
             browser = launch_browser(pw, headless=headless, logger=logger)
             try:
-                return _run_check_with_browser(browser, url, username, password, timeout_sec, start_time)
+                return _run_check_with_browser(
+                    browser,
+                    url,
+                    username,
+                    password,
+                    timeout_sec,
+                    start_time,
+                    capture_success_screenshot=capture_success_screenshot,
+                )
             finally:
                 try:
                     browser.close()
@@ -368,13 +444,18 @@ def check_rta_login(logger: logging.Logger, shared_browser: Optional[Browser] = 
         )
 
 
+def get_configured_chat_ids() -> list[str]:
+    raw = (os.getenv("TELEGRAM_CHAT_ID") or "").strip()
+    return [cid.strip() for cid in raw.split(",") if cid.strip()]
+
+
 def auto_discover_telegram_chat_id(logger: logging.Logger, send_welcome: bool = True) -> Optional[str]:
     """Automatically detect TELEGRAM_CHAT_ID from getUpdates once the user presses Start on the bot."""
     load_dotenv(ENV_PATH, override=True)
     if not str_to_bool(os.getenv("TELEGRAM_ENABLED"), default=True):
         return None
-    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
-    existing_chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+    token = (os.getenv("TELEGRAM_BOT_TOKEN") or "").strip()
+    existing_chat_id = (os.getenv("TELEGRAM_CHAT_ID") or "").strip()
     if existing_chat_id:
         return existing_chat_id
     if not token:
@@ -403,64 +484,65 @@ def auto_discover_telegram_chat_id(logger: logging.Logger, send_welcome: bool = 
     return None
 
 
+def send_telegram_to_chat(
+    token: str,
+    chat_id: str,
+    message: str,
+    screenshot_path: Optional[Path],
+    logger: logging.Logger,
+) -> bool:
+    try:
+        if screenshot_path and screenshot_path.exists():
+            with screenshot_path.open("rb") as img_file:
+                photo_resp = HTTP.post(
+                    f"https://api.telegram.org/bot{token}/sendPhoto",
+                    data={"chat_id": chat_id, "caption": message[:1024]},
+                    files={"photo": img_file},
+                    timeout=25,
+                )
+            if photo_resp.status_code == 200 and photo_resp.json().get("ok"):
+                logger.info("تم إرسال إشعار Telegram مع لقطة الشاشة بنجاح إلى chat_id=%s", chat_id)
+                return True
+            logger.warning("تعذر إرسال الصورة في Telegram، سيتم إرسال النص: %s", photo_resp.text)
+
+        resp = HTTP.post(
+            f"https://api.telegram.org/bot{token}/sendMessage",
+            json={
+                "chat_id": chat_id,
+                "text": message,
+                "disable_web_page_preview": True,
+            },
+            timeout=15,
+        )
+        if resp.status_code == 200 and resp.json().get("ok"):
+            logger.info("تم إرسال إشعار Telegram بنجاح إلى chat_id=%s", chat_id)
+            return True
+        logger.error("فشل إرسال رسالة Telegram إلى %s: %s", chat_id, resp.text)
+    except Exception as exc:
+        logger.error("خطأ أثناء الاتصال بـ Telegram API: %s", exc)
+    return False
+
+
 def send_telegram_alert(
     message: str,
     screenshot_path: Optional[Path],
     logger: logging.Logger,
 ) -> bool:
-    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
-    chat_ids_raw = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+    token = (os.getenv("TELEGRAM_BOT_TOKEN") or "").strip()
+    chat_ids = get_configured_chat_ids()
 
-    if token and not chat_ids_raw:
+    if token and not chat_ids:
         discovered = auto_discover_telegram_chat_id(logger, send_welcome=False)
         if discovered:
-            chat_ids_raw = discovered
+            chat_ids = [discovered]
 
-    if not token or not chat_ids_raw:
-        logger.warning(
-            "بانتظار الضغط على Start في بوت تليجرام لالتقاط TELEGRAM_CHAT_ID تلقائياً."
-        )
+    if not token or not chat_ids:
+        logger.warning("بانتظار الضغط على Start في بوت تليجرام لالتقاط TELEGRAM_CHAT_ID تلقائياً.")
         return False
 
-    chat_ids = [cid.strip() for cid in chat_ids_raw.split(",") if cid.strip()]
     any_sent = False
-
     for chat_id in chat_ids:
-        try:
-            sent_photo = False
-            if screenshot_path and screenshot_path.exists():
-                with screenshot_path.open("rb") as img_file:
-                    photo_resp = HTTP.post(
-                        f"https://api.telegram.org/bot{token}/sendPhoto",
-                        data={"chat_id": chat_id, "caption": message[:1024]},
-                        files={"photo": img_file},
-                        timeout=25,
-                    )
-                if photo_resp.status_code == 200 and photo_resp.json().get("ok"):
-                    logger.info("تم إرسال إشعار Telegram مع لقطة الشاشة بنجاح إلى chat_id=%s", chat_id)
-                    any_sent = True
-                    sent_photo = True
-                else:
-                    logger.warning("تعذر إرسال الصورة في Telegram، سيتم إرسال النص: %s", photo_resp.text)
-
-            if not sent_photo:
-                resp = HTTP.post(
-                    f"https://api.telegram.org/bot{token}/sendMessage",
-                    json={
-                        "chat_id": chat_id,
-                        "text": message,
-                        "disable_web_page_preview": True,
-                    },
-                    timeout=15,
-                )
-                if resp.status_code == 200 and resp.json().get("ok"):
-                    logger.info("تم إرسال إشعار Telegram بنجاح إلى chat_id=%s", chat_id)
-                    any_sent = True
-                else:
-                    logger.error("فشل إرسال رسالة Telegram إلى %s: %s", chat_id, resp.text)
-        except Exception as exc:
-            logger.error("خطأ أثناء الاتصال بـ Telegram API: %s", exc)
-
+        any_sent = send_telegram_to_chat(token, chat_id, message, screenshot_path, logger) or any_sent
     return any_sent
 
 
@@ -477,11 +559,9 @@ def send_sms_alert(message: str, logger: logging.Logger) -> bool:
         logger.warning("لم يتم تحديد رقم الهاتف المستلم SMS_TO_NUMBER.")
         return False
 
-    # Keep SMS concise so multi-part carrier concatenation doesn't fail or burn quota
     short_sms = message[:450]
 
     try:
-        # 1. TextBee.dev (Free up to 300 SMS/month via Android SIM gateway - No credit card)
         if provider == "textbee":
             api_key = (os.getenv("TEXTBEE_API_KEY") or "").strip()
             device_id = (os.getenv("TEXTBEE_DEVICE_ID") or "").strip()
@@ -491,13 +571,12 @@ def send_sms_alert(message: str, logger: logging.Logger) -> bool:
 
             headers = {"x-api-key": api_key, "Content-Type": "application/json"}
             payload: dict[str, Any] = {"recipients": recipients, "message": short_sms}
-            if device_id:
-                url = f"https://api.textbee.dev/api/v1/gateway/devices/{device_id}/send-sms"
-            else:
-                url = "https://api.textbee.dev/api/v1/gateway/send-sms"
-
+            url = (
+                f"https://api.textbee.dev/api/v1/gateway/devices/{device_id}/send-sms"
+                if device_id
+                else "https://api.textbee.dev/api/v1/gateway/send-sms"
+            )
             resp = HTTP.post(url, headers=headers, json=payload, timeout=20)
-            # Fallback to generic endpoint if device-scoped path returns 404
             if resp.status_code == 404 and device_id:
                 payload["deviceId"] = device_id
                 resp = HTTP.post(
@@ -506,14 +585,12 @@ def send_sms_alert(message: str, logger: logging.Logger) -> bool:
                     json=payload,
                     timeout=20,
                 )
-
             if resp.ok:
                 logger.info("تم إرسال رسالة SMS مجانية عبر TextBee إلى %s", ",".join(recipients))
                 return True
             logger.error("فشل إرسال SMS عبر TextBee (%d): %s", resp.status_code, resp.text)
             return False
 
-        # 2. SMSGate Cloud (sms-gate.app - 100% Free & Open Source Android SMS Gateway)
         if provider == "smsgate":
             sg_user = (os.getenv("SMSGATE_USERNAME") or "").strip()
             sg_pass = (os.getenv("SMSGATE_PASSWORD") or "").strip()
@@ -534,7 +611,6 @@ def send_sms_alert(message: str, logger: logging.Logger) -> bool:
             logger.error("فشل إرسال SMS عبر SMSGate (%d): %s", resp.status_code, resp.text)
             return False
 
-        # 3. Vonage / Nexmo (Free €2/$2 trial credit without credit card to OTP-verified +20 numbers)
         if provider == "vonage":
             v_key = (os.getenv("VONAGE_API_KEY") or "").strip()
             v_secret = (os.getenv("VONAGE_API_SECRET") or "").strip()
@@ -567,7 +643,6 @@ def send_sms_alert(message: str, logger: logging.Logger) -> bool:
                     logger.error("فشل إرسال SMS عبر Vonage إلى %s: %s", rec, resp.text)
             return any_ok
 
-        # 4. Twilio (Free trial ~$15.50 without credit card to OTP-verified +20 numbers)
         if provider == "twilio":
             sid = (os.getenv("TWILIO_ACCOUNT_SID") or "").strip()
             auth_token = (os.getenv("TWILIO_AUTH_TOKEN") or "").strip()
@@ -591,7 +666,6 @@ def send_sms_alert(message: str, logger: logging.Logger) -> bool:
                     logger.error("فشل إرسال SMS عبر Twilio إلى %s: %s", rec, resp.text)
             return any_ok
 
-        # 5. SMSMisr (Egyptian local A2P SMS gateway)
         if provider == "smsmisr":
             env_mode = (os.getenv("SMSMISR_ENVIRONMENT") or "1").strip() or "1"
             sms_user = (os.getenv("SMSMISR_USERNAME") or "").strip()
@@ -610,7 +684,7 @@ def send_sms_alert(message: str, logger: logging.Logger) -> bool:
                     "password": sms_pass,
                     "sender": sender,
                     "mobile": mobile_csv,
-                    "language": 2,  # Arabic Unicode
+                    "language": 1 if short_sms.isascii() else 2,
                     "message": short_sms,
                 },
                 timeout=15,
@@ -621,7 +695,6 @@ def send_sms_alert(message: str, logger: logging.Logger) -> bool:
             logger.error("فشل إرسال SMS عبر SMSMisr: %s", resp.text)
             return False
 
-        # 6. Custom Webhook
         if provider == "webhook":
             webhook_url = (os.getenv("SMS_WEBHOOK_URL") or "").strip()
             if not webhook_url:
@@ -638,10 +711,7 @@ def send_sms_alert(message: str, logger: logging.Logger) -> bool:
             logger.error("فشل إرسال SMS Webhook: %s", resp.text)
             return False
 
-        logger.error(
-            "مزود SMS غير معروف: %s (الخيارات المتاحة: textbee, smsgate, vonage, twilio, smsmisr, webhook)",
-            provider,
-        )
+        logger.error("مزود SMS غير معروف: %s", provider)
         return False
     except Exception as exc:
         logger.error("خطأ أثناء إرسال SMS: %s", exc)
@@ -666,7 +736,7 @@ def dispatch_notifications(
         sent_any = send_sms_alert(sms_message or message, logger) or sent_any
 
     if not tg_enabled and not sms_enabled:
-        logger.warning("جميع قنوات الإشعارات معطلة في .env (TELEGRAM_ENABLED=false و SMS_ENABLED=false)")
+        logger.warning("جميع قنوات الإشعارات معطلة في الإعدادات")
     return sent_any
 
 
@@ -678,27 +748,273 @@ def format_recovery_alert(res: CheckResult, previous_failures: int) -> str:
     return (os.getenv("RECOVERY_MESSAGE") or "").strip() or "Dear TaxOps Team, RETA is Back Up (Login OK)"
 
 
+def format_slow_warning(duration_sec: float, threshold_sec: float) -> str:
+    custom = (os.getenv("SLOW_WARNING_MESSAGE") or "").strip()
+    if custom:
+        return custom
+    return f"Dear TaxOps Team, Warning: RETA Login is Slow ({duration_sec}s > {int(threshold_sec)}s)"
+
+
+def default_stats() -> dict[str, Any]:
+    return {
+        "window_checks": 0,
+        "window_ok": 0,
+        "window_outages": 0,
+        "window_duration_sum": 0.0,
+        "window_max_sec": 0.0,
+        "last_duration_sec": 0.0,
+        "last_report_date": "",
+    }
+
+
+def load_state() -> dict[str, Any]:
+    base: dict[str, Any] = {
+        "consecutive_failures": 0,
+        "consecutive_slow": 0,
+        "slow_alert_active": False,
+        "last_ok": None,
+        "last_reason": "",
+        "updated_at": "",
+        "last_telegram_update_id": None,
+        "extra_group_ids": [],
+        "stats": default_stats(),
+    }
+    try:
+        if STATE_PATH.exists():
+            loaded = json.loads(STATE_PATH.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                merged_stats = {**default_stats(), **(loaded.get("stats") or {})}
+                base.update(loaded)
+                base["stats"] = merged_stats
+    except Exception:
+        pass
+    return base
+
+
+def save_state_obj(state: dict[str, Any]) -> None:
+    try:
+        LOGS_DIR.mkdir(parents=True, exist_ok=True)
+        state["updated_at"] = datetime.now().isoformat(timespec="seconds")
+        STATE_PATH.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def build_status_report_text(state: dict[str, Any], header: str = "📊 RETA Portal Status (TaxOps)") -> str:
+    stats = state.get("stats") or default_stats()
+    w_checks = int(stats.get("window_checks", 0))
+    w_ok = int(stats.get("window_ok", 0))
+    w_outages = int(stats.get("window_outages", 0))
+    w_sum = float(stats.get("window_duration_sum", 0.0))
+    w_max = float(stats.get("window_max_sec", 0.0))
+    last_dur = float(stats.get("last_duration_sec", 0.0))
+
+    uptime_pct = round((w_ok / w_checks) * 100, 2) if w_checks > 0 else 100.0
+    avg_sec = round(w_sum / w_ok, 2) if w_ok > 0 else 0.0
+    last_ok = state.get("last_ok")
+    status_str = "UP 🟢" if last_ok is True else ("DOWN 🔴" if last_ok is False else "STARTING ⏳")
+    updated_at = state.get("updated_at") or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    return "\n".join(
+        [
+            header,
+            f"• Current Status: {status_str}",
+            f"• Uptime (Window): {uptime_pct}%",
+            f"• Checks: {w_checks} | Outages: {w_outages}",
+            f"• Login Speed: Last {last_dur}s | Avg {avg_sec}s | Max {w_max}s",
+            f"• Last Check: {updated_at}",
+        ]
+    )
+
+
+def maybe_send_daily_digest(state: dict[str, Any], logger: logging.Logger) -> None:
+    if not str_to_bool(os.getenv("DAILY_REPORT_ENABLED"), default=True):
+        return
+    report_hour = int((os.getenv("DAILY_REPORT_HOUR") or "9").strip() or "9")
+    now = datetime.now()
+    today_str = now.strftime("%Y-%m-%d")
+    stats = state.setdefault("stats", default_stats())
+
+    if now.hour >= report_hour and stats.get("last_report_date") != today_str and int(stats.get("window_checks", 0)) >= 5:
+        digest = build_status_report_text(state, header=f"☀️ Daily TaxOps RETA Health Report ({today_str})")
+        # Send to all configured chats + any dynamically linked TaxOps groups
+        token = (os.getenv("TELEGRAM_BOT_TOKEN") or "").strip()
+        targets = list(dict.fromkeys(get_configured_chat_ids() + [str(g) for g in state.get("extra_group_ids", [])]))
+        if token and targets:
+            for cid in targets:
+                send_telegram_to_chat(token, cid, digest, None, logger)
+        stats["last_report_date"] = today_str
+        stats["window_checks"] = 0
+        stats["window_ok"] = 0
+        stats["window_outages"] = 0
+        stats["window_duration_sum"] = 0.0
+        stats["window_max_sec"] = 0.0
+        save_state_obj(state)
+        logger.info("📊 تم إرسال التقرير اليومي الصباحي بنجاح (%s)", today_str)
+
+
+def process_telegram_commands(
+    state: dict[str, Any],
+    shared_browser: Optional[Browser],
+    logger: logging.Logger,
+) -> None:
+    """Poll interactive Telegram bot commands (/status, /check, /report, /linkgroup, /chatid, /help)."""
+    if not str_to_bool(os.getenv("TELEGRAM_ENABLED"), default=True):
+        return
+    token = (os.getenv("TELEGRAM_BOT_TOKEN") or "").strip()
+    if not token:
+        return
+
+    allowed_ids = set(get_configured_chat_ids() + [str(g) for g in state.get("extra_group_ids", [])])
+    last_upd_id = state.get("last_telegram_update_id")
+
+    try:
+        # First-time baseline initialization so historical messages aren't re-executed
+        if last_upd_id is None:
+            init_resp = HTTP.get(f"https://api.telegram.org/bot{token}/getUpdates", params={"timeout": 0}, timeout=10)
+            if init_resp.ok:
+                results = init_resp.json().get("result") or []
+                state["last_telegram_update_id"] = results[-1]["update_id"] if results else 0
+                save_state_obj(state)
+            return
+
+        resp = HTTP.get(
+            f"https://api.telegram.org/bot{token}/getUpdates",
+            params={"offset": int(last_upd_id) + 1, "timeout": 1},
+            timeout=10,
+        )
+        if not resp.ok:
+            return
+
+        updates = resp.json().get("result") or []
+        if not updates:
+            return
+
+        for upd in updates:
+            state["last_telegram_update_id"] = upd["update_id"]
+            msg = upd.get("message") or upd.get("channel_post") or {}
+            text = (msg.get("text") or "").strip()
+            chat = msg.get("chat") or {}
+            sender = msg.get("from") or {}
+            chat_id = str(chat.get("id") or "")
+            sender_id = str(sender.get("id") or "")
+
+            if not chat_id or not text.startswith("/"):
+                continue
+
+            cmd = text.split()[0].split("@")[0].lower()
+
+            # /chatid is open so adding the bot to a new TaxOps group easily reveals its ID
+            if cmd == "/chatid":
+                send_telegram_to_chat(token, chat_id, f"🆔 Chat ID: {chat_id}", None, logger)
+                continue
+
+            # Authorize if chat_id OR sender_id belongs to configured TaxOps admin IDs
+            is_authorized = (chat_id in allowed_ids) or (sender_id in allowed_ids)
+            if not is_authorized:
+                continue
+
+            if cmd == "/linkgroup":
+                extra_groups = [str(g) for g in state.get("extra_group_ids", [])]
+                if chat_id not in extra_groups and chat_id not in get_configured_chat_ids():
+                    extra_groups.append(chat_id)
+                    state["extra_group_ids"] = extra_groups
+                    save_state_obj(state)
+                send_telegram_to_chat(
+                    token,
+                    chat_id,
+                    f"✅ TaxOps Group/Chat ({chat_id}) linked! Outage alerts & screenshots will be delivered here too.",
+                    None,
+                    logger,
+                )
+
+            elif cmd == "/status":
+                reply = build_status_report_text(state)
+                send_telegram_to_chat(token, chat_id, reply, None, logger)
+
+            elif cmd == "/report":
+                reply = build_status_report_text(state, header="📈 RETA SLA & Uptime Summary (TaxOps)")
+                send_telegram_to_chat(token, chat_id, reply, None, logger)
+
+            elif cmd == "/check":
+                send_telegram_to_chat(
+                    token,
+                    chat_id,
+                    "⏳ Running live RETA login & post-login API check with screenshot...",
+                    None,
+                    logger,
+                )
+                live_res = check_rta_login(
+                    logger,
+                    shared_browser=shared_browser,
+                    capture_success_screenshot=True,
+                )
+                if live_res.success:
+                    caption = f"✅ RETA Live Check OK ({live_res.duration_sec}s) — Login & Home APIs Healthy"
+                else:
+                    caption = f"❌ RETA Live Check FAILED ({live_res.duration_sec}s)\nReason: {live_res.reason}"
+                send_telegram_to_chat(token, chat_id, caption, live_res.screenshot_path, logger)
+
+            elif cmd in ("/help", "/start"):
+                help_text = "\n".join(
+                    [
+                        "🛡️ TaxOps RETA Monitor Bot Commands:",
+                        "/status — Current status, speed & uptime %",
+                        "/check — Run instant live login check + screenshot",
+                        "/report — Detailed rolling SLA & outage stats",
+                        "/linkgroup — Subscribe this Telegram group to alerts",
+                        "/chatid — Show current chat/group ID",
+                    ]
+                )
+                send_telegram_to_chat(token, chat_id, help_text, None, logger)
+
+        save_state_obj(state)
+    except Exception as exc:
+        logger.debug("خطأ غير مؤثر أثناء فحص أوامر البوت: %s", exc)
+
+
+def dispatch_all_targets(
+    state: dict[str, Any],
+    message: str,
+    screenshot_path: Optional[Path],
+    logger: logging.Logger,
+    sms_message: Optional[str] = None,
+    include_sms: bool = True,
+) -> bool:
+    """Send notifications to primary TELEGRAM_CHAT_ID + any /linkgroup groups + SMS."""
+    sent = dispatch_notifications(
+        message,
+        screenshot_path=screenshot_path,
+        logger=logger,
+        sms_message=sms_message,
+        include_sms=include_sms,
+    )
+    token = (os.getenv("TELEGRAM_BOT_TOKEN") or "").strip()
+    if token and str_to_bool(os.getenv("TELEGRAM_ENABLED"), default=True):
+        primary = set(get_configured_chat_ids())
+        for extra_cid in state.get("extra_group_ids", []):
+            cid_str = str(extra_cid)
+            if cid_str and cid_str not in primary:
+                sent = send_telegram_to_chat(token, cid_str, message, screenshot_path, logger) or sent
+    return sent
+
+
 def interactive_telegram_setup(logger: logging.Logger) -> int:
     load_dotenv(ENV_PATH, override=True)
     print("\n=== إعداد ربط إشعارات تليجرام (Telegram Bot Setup) ===\n")
-    existing_token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+    existing_token = (os.getenv("TELEGRAM_BOT_TOKEN") or "").strip()
 
     if existing_token:
         print(f"تم العثور على Bot Token حالي في .env: {existing_token[:10]}...{existing_token[-5:]}")
         entered = input("اضغط Enter لاستخدامه، أو الصق Bot Token جديد من @BotFather: ").strip()
         token = entered or existing_token
     else:
-        print("خطوات سريعة للحصول على Bot Token:")
-        print("  1. افتح تطبيق تليجرام وابحث عن @BotFather")
-        print("  2. أرسل له الأمر /newbot واتبع التعليمات لإنشاء بوت")
-        print("  3. انسخ الـ HTTP API Token الذي سيعطيه لك والصقه هنا\n")
         token = input("الصق TELEGRAM_BOT_TOKEN هنا: ").strip()
 
     if not token:
         print("❌ لم يتم إدخال التوكن.")
         return 1
 
-    # Verify token via getMe
     me_resp = HTTP.get(f"https://api.telegram.org/bot{token}/getMe", timeout=15)
     if not me_resp.ok or not me_resp.json().get("ok"):
         print(f"❌ التوكن غير صحيح! استجابة تليجرام: {me_resp.text}")
@@ -706,14 +1022,11 @@ def interactive_telegram_setup(logger: logging.Logger) -> int:
 
     bot_username = me_resp.json()["result"].get("username", "")
     print(f"\n✅ تم التحقق من البوت بنجاح: @{bot_username} (https://t.me/{bot_username})")
-    print(f"👉 الآن افتح الرابط https://t.me/{bot_username} في تليجرام واضغط Start (أو أرسل أي رسالة للبوت)...")
-    print("⏳ في انتظار رسالتك لمدة دقيقتين لالتقاط الـ Chat ID تلقائياً...")
+    print(f"👉 افتح الرابط https://t.me/{bot_username} في تطبيق تليجرام واضغط Start...")
 
-    # Clear offset boundary by inspecting latest update id if any
     offset = None
     init_updates = HTTP.get(f"https://api.telegram.org/bot{token}/getUpdates", timeout=15).json()
     if init_updates.get("ok") and init_updates.get("result"):
-        # Check if there is already a message in recent updates!
         last_upd = init_updates["result"][-1]
         msg = last_upd.get("message") or last_upd.get("channel_post") or {}
         existing_chat = msg.get("chat", {})
@@ -748,7 +1061,7 @@ def interactive_telegram_setup(logger: logging.Logger) -> int:
                 return 0
         time.sleep(1)
 
-    print("\n⚠️ انتهت المهلة دون استلام رسالة على البوت. تأكد من فتح البوت والضغط على Start ثم أعد المحاولة.")
+    print("\n⚠️ انتهت المهلة دون استلام رسالة على البوت.")
     return 1
 
 
@@ -764,48 +1077,13 @@ def save_telegram_env(token: str, chat_id: str) -> None:
 
 def send_test_notification(logger: logging.Logger) -> int:
     load_dotenv(ENV_PATH, override=True)
-    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    msg = (
-        "🔔 رسالة تجريبية: تم ربط أداة مراقبة بوابة الضرائب العقارية بنجاح!\n"
-        f"🌐 الموقع المراقَب: {os.getenv('RTA_URL', 'https://services.rta.gov.eg/')}\n"
-        f"👤 الحساب: {os.getenv('RTA_USERNAME', '')}\n"
-        f"⏱️ الفحص التلقائي: كل {int(os.getenv('CHECK_INTERVAL_SECONDS', '300')) // 60} دقائق\n"
-        f"⏰ وقت الاختبار: {now_str}"
-    )
-    ok = dispatch_notifications(msg, screenshot_path=None, logger=logger)
+    msg = format_failure_alert(CheckResult(success=False, reason="Test", duration_sec=0.0), 1)
+    ok = dispatch_notifications(msg, screenshot_path=None, logger=logger, sms_message=msg, include_sms=True)
     if ok:
         logger.info("تم إرسال الإشعار التجريبي بنجاح!")
         return 0
-    logger.error("لم يتم إرسال الإشعار التجريبي. تأكد من استكمال بيانات Telegram أو SMS في ملف .env")
+    logger.error("لم يتم إرسال الإشعار التجريبي. تأكد من استكمال بيانات Telegram أو SMS")
     return 1
-
-
-def load_state() -> dict[str, Any]:
-    try:
-        if STATE_PATH.exists():
-            return json.loads(STATE_PATH.read_text(encoding="utf-8"))
-    except Exception:
-        pass
-    return {"consecutive_failures": 0}
-
-
-def save_state(consecutive_failures: int, last_ok: bool) -> None:
-    try:
-        LOGS_DIR.mkdir(parents=True, exist_ok=True)
-        STATE_PATH.write_text(
-            json.dumps(
-                {
-                    "consecutive_failures": consecutive_failures,
-                    "last_ok": last_ok,
-                    "updated_at": datetime.now().isoformat(timespec="seconds"),
-                },
-                ensure_ascii=False,
-                indent=2,
-            ),
-            encoding="utf-8",
-        )
-    except Exception:
-        pass
 
 
 def acquire_single_instance_lock(logger: logging.Logger) -> Optional[Any]:
@@ -839,9 +1117,9 @@ def run_monitor_loop(
         lock_handle = acquire_single_instance_lock(logger)
         if lock_handle is None:
             return 0
-        logger.info("🚀 بدأت أداة المراقبة (PID=%d)", os.getpid())
+        logger.info("🚀 بدأت أداة المراقبة المتقدمة (PID=%d)", os.getpid())
 
-    consecutive_failures = int(load_state().get("consecutive_failures", 0))
+    state = load_state()
     loop_deadline = (time.monotonic() + max_duration_sec) if max_duration_sec else None
     last_exit_code = 0
 
@@ -856,8 +1134,11 @@ def run_monitor_loop(
                 load_dotenv(ENV_PATH, override=True)
                 interval = int((os.getenv("CHECK_INTERVAL_SECONDS") or "30").strip() or "30")
                 alert_on_recovery = str_to_bool(os.getenv("ALERT_ON_RECOVERY"), default=True)
+                retry_delay = int((os.getenv("RETRY_ON_FAILURE_DELAY_SECONDS") or "5").strip() or "5")
+                slow_threshold = float((os.getenv("SLOW_LOGIN_THRESHOLD_SECONDS") or "25").strip() or "25")
+                slow_consecutive_limit = int((os.getenv("SLOW_LOGIN_CONSECUTIVE") or "2").strip() or "2")
 
-                if not os.getenv("TELEGRAM_CHAT_ID", "").strip():
+                if not (os.getenv("TELEGRAM_CHAT_ID") or "").strip():
                     auto_discover_telegram_chat_id(logger, send_welcome=True)
 
                 if shared_browser is None or not shared_browser.is_connected():
@@ -870,22 +1151,92 @@ def run_monitor_loop(
                 logger.info("بدء فحص تسجيل الدخول على %s ...", os.getenv("RTA_URL", "https://services.rta.gov.eg/"))
                 result = check_rta_login(logger, shared_browser=shared_browser)
 
+                # Feature 1: Instant Confirmation Retry on first failure to eliminate false alarms
+                consecutive_failures = int(state.get("consecutive_failures", 0))
+                if not result.success and consecutive_failures == 0 and retry_delay > 0:
+                    logger.warning(
+                        "⚠️ فشل مبدئي (%s) — إعادة الفحص بعد %d ثوانٍ للتأكيد ومنع الإنذار الكاذب...",
+                        result.reason,
+                        retry_delay,
+                    )
+                    # Remove unconfirmed screenshot if retry succeeds
+                    first_shot = result.screenshot_path
+                    time.sleep(retry_delay)
+                    if shared_browser is None or not shared_browser.is_connected():
+                        try:
+                            shared_browser = launch_browser(pw, headless=headless, logger=logger)
+                        except Exception:
+                            shared_browser = None
+                    retry_res = check_rta_login(logger, shared_browser=shared_browser)
+                    if retry_res.success:
+                        logger.info("✅ نجحت إعادة المحاولة الفورية (%s ثانية) — تم تجنب إنذار كاذب!", retry_res.duration_sec)
+                        if first_shot and first_shot.exists():
+                            first_shot.unlink(missing_ok=True)
+                        result = retry_res
+                    else:
+                        result = retry_res
+
+                stats = state.setdefault("stats", default_stats())
+                stats["window_checks"] = int(stats.get("window_checks", 0)) + 1
+
                 if result.success:
                     logger.info("✅ نجح تسجيل الدخول (%s ثانية) -> %s", result.duration_sec, result.final_url)
+                    stats["window_ok"] = int(stats.get("window_ok", 0)) + 1
+                    stats["window_duration_sum"] = round(float(stats.get("window_duration_sum", 0.0)) + result.duration_sec, 2)
+                    stats["window_max_sec"] = max(float(stats.get("window_max_sec", 0.0)), result.duration_sec)
+                    stats["last_duration_sec"] = result.duration_sec
+
                     if consecutive_failures > 0 and alert_on_recovery:
                         recovery_msg = format_recovery_alert(result, consecutive_failures)
-                        dispatch_notifications(recovery_msg, screenshot_path=None, logger=logger, include_sms=False)
-                    consecutive_failures = 0
-                    save_state(consecutive_failures=0, last_ok=True)
+                        dispatch_all_targets(
+                            state,
+                            recovery_msg,
+                            screenshot_path=None,
+                            logger=logger,
+                            include_sms=False,
+                        )
+
+                    # Feature 2: Slow Login Early Warning (Telegram only)
+                    if result.duration_sec >= slow_threshold:
+                        state["consecutive_slow"] = int(state.get("consecutive_slow", 0)) + 1
+                        if state["consecutive_slow"] >= slow_consecutive_limit and not state.get("slow_alert_active"):
+                            slow_msg = format_slow_warning(result.duration_sec, slow_threshold)
+                            logger.warning("⏱️ بطء ملحوظ في تسجيل الدخول (%s ثانية)", result.duration_sec)
+                            dispatch_all_targets(
+                                state,
+                                slow_msg,
+                                screenshot_path=None,
+                                logger=logger,
+                                include_sms=False,
+                            )
+                            state["slow_alert_active"] = True
+                    else:
+                        state["consecutive_slow"] = 0
+                        state["slow_alert_active"] = False
+
+                    state["consecutive_failures"] = 0
+                    state["last_ok"] = True
+                    state["last_reason"] = result.reason
+                    save_state_obj(state)
                     last_exit_code = 0
+
+                    # Feature 4: Check if 9:00 AM Daily Digest is due
+                    maybe_send_daily_digest(state, logger)
+
                     if once:
                         break
                 else:
                     consecutive_failures += 1
-                    save_state(consecutive_failures=consecutive_failures, last_ok=False)
+                    state["consecutive_failures"] = consecutive_failures
+                    state["last_ok"] = False
+                    state["last_reason"] = result.reason
+                    if consecutive_failures == 1:
+                        stats["window_outages"] = int(stats.get("window_outages", 0)) + 1
+                    save_state_obj(state)
                     last_exit_code = 1
+
                     logger.error(
-                        "❌ فشل تسجيل الدخول (المحاولة #%d، %s ثانية): %s",
+                        "❌ فشل مؤكد في تسجيل الدخول (المحاولة #%d، %s ثانية): %s",
                         consecutive_failures,
                         result.duration_sec,
                         result.reason,
@@ -893,17 +1244,19 @@ def run_monitor_loop(
                     alert_msg = format_failure_alert(result, consecutive_failures)
                     sms_only_first = str_to_bool(os.getenv("SMS_ONLY_FIRST_FAILURE"), default=True)
                     should_send_sms = (consecutive_failures == 1) if sms_only_first else True
-                    dispatch_notifications(
+                    dispatch_all_targets(
+                        state,
                         alert_msg,
                         screenshot_path=result.screenshot_path,
                         logger=logger,
                         sms_message=alert_msg,
                         include_sms=should_send_sms,
                     )
+
+                    maybe_send_daily_digest(state, logger)
                     if once:
                         break
 
-                # Schedule next check on strict cadence (e.g. every 30s start-to-start, minimum 3s pause)
                 next_run = max(time.monotonic() + 3.0, cycle_start + interval)
                 if loop_deadline is not None and next_run >= loop_deadline:
                     logger.info("انتهت دورة التشغيل المحددة (%s ثانية) بنجاح.", max_duration_sec)
@@ -913,11 +1266,12 @@ def run_monitor_loop(
                 logger.info("الانتظار %s ثانية حتى الفحص القادم (كل %d ثانية)...", wait_sec, interval)
                 while time.monotonic() < next_run:
                     load_dotenv(ENV_PATH, override=True)
-                    if not os.getenv("TELEGRAM_CHAT_ID", "").strip():
+                    if not (os.getenv("TELEGRAM_CHAT_ID") or "").strip():
                         auto_discover_telegram_chat_id(logger, send_welcome=True)
-                        sleep_chunk = min(3.0, max(0.2, next_run - time.monotonic()))
                     else:
-                        sleep_chunk = min(2.0, max(0.2, next_run - time.monotonic()))
+                        # Feature 5: Interactive Telegram Bot commands (/status, /check, /report, /linkgroup)
+                        process_telegram_commands(state, shared_browser, logger)
+                    sleep_chunk = min(2.5, max(0.2, next_run - time.monotonic()))
                     time.sleep(sleep_chunk)
 
             if shared_browser is not None:
@@ -938,13 +1292,13 @@ def run_monitor_loop(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="RTA Portal Login Health Monitor & Alert Tool")
+    parser = argparse.ArgumentParser(description="RTA Portal Enterprise Login Health Monitor & Alert Tool")
     parser.add_argument("--once", action="store_true", help="تشغيل فحص واحد فقط ثم الخروج")
     parser.add_argument(
         "--duration",
         type=int,
         default=None,
-        help="تشغيل الفحص المتكرر (مثلاً كل 30 ثانية) لمدة محددة بالثواني ثم الخروج (مناسب لـ GitHub Actions)",
+        help="تشغيل الفحص المتكرر (كل 30 ثانية) لمدة محددة بالثواني ثم الخروج",
     )
     parser.add_argument("--test-alert", action="store_true", help="إرسال إشعار تجريبي للتحقق من إعدادات Telegram / SMS")
     parser.add_argument("--setup-telegram", action="store_true", help="معالج تفاعلي لربط بوت تليجرام واستخراج Chat ID تلقائياً")
