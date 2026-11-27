@@ -516,15 +516,16 @@ def send_sms_alert(message: str, logger: logging.Logger) -> bool:
             logger.error("فشل إرسال SMS عبر SMSGate (%d): %s", resp.status_code, resp.text)
             return False
 
-        # 3. Vonage / Nexmo (Free €2 trial credit without credit card to OTP-verified +20 numbers)
+        # 3. Vonage / Nexmo (Free €2/$2 trial credit without credit card to OTP-verified +20 numbers)
         if provider == "vonage":
             v_key = (os.getenv("VONAGE_API_KEY") or "").strip()
             v_secret = (os.getenv("VONAGE_API_SECRET") or "").strip()
-            v_from = (os.getenv("VONAGE_FROM") or "").strip() or "RTAAlert"
+            v_from = (os.getenv("VONAGE_FROM") or "").strip() or "Vonage APIs"
             if not (v_key and v_secret):
                 logger.warning("بيانات Vonage غير مكتملة (VONAGE_API_KEY / VONAGE_API_SECRET).")
                 return False
 
+            msg_type = "text" if short_sms.isascii() else "unicode"
             any_ok = False
             for rec in recipients:
                 resp = HTTP.post(
@@ -535,7 +536,7 @@ def send_sms_alert(message: str, logger: logging.Logger) -> bool:
                         "from": v_from,
                         "to": rec.lstrip("+"),
                         "text": short_sms,
-                        "type": "unicode",
+                        "type": msg_type,
                     },
                     timeout=15,
                 )
@@ -633,16 +634,18 @@ def dispatch_notifications(
     message: str,
     screenshot_path: Optional[Path],
     logger: logging.Logger,
+    sms_message: Optional[str] = None,
+    include_sms: bool = True,
 ) -> bool:
     load_dotenv(ENV_PATH, override=True)
     tg_enabled = str_to_bool(os.getenv("TELEGRAM_ENABLED"), default=True)
-    sms_enabled = str_to_bool(os.getenv("SMS_ENABLED"), default=False)
+    sms_enabled = str_to_bool(os.getenv("SMS_ENABLED"), default=False) and include_sms
 
     sent_any = False
     if tg_enabled:
         sent_any = send_telegram_alert(message, screenshot_path, logger) or sent_any
     if sms_enabled:
-        sent_any = send_sms_alert(message, logger) or sent_any
+        sent_any = send_sms_alert(sms_message or message, logger) or sent_any
 
     if not tg_enabled and not sms_enabled:
         logger.warning("جميع قنوات الإشعارات معطلة في .env (TELEGRAM_ENABLED=false و SMS_ENABLED=false)")
@@ -861,7 +864,7 @@ def run_monitor_loop(logger: logging.Logger, once: bool = False) -> int:
                 logger.info("✅ نجح تسجيل الدخول (%s ثانية) -> %s", result.duration_sec, result.final_url)
                 if consecutive_failures > 0 and alert_on_recovery:
                     recovery_msg = format_recovery_alert(result, consecutive_failures)
-                    dispatch_notifications(recovery_msg, screenshot_path=None, logger=logger)
+                    dispatch_notifications(recovery_msg, screenshot_path=None, logger=logger, include_sms=False)
                 consecutive_failures = 0
                 save_state(consecutive_failures=0, last_ok=True)
                 if once:
@@ -876,7 +879,20 @@ def run_monitor_loop(logger: logging.Logger, once: bool = False) -> int:
                     result.reason,
                 )
                 alert_msg = format_failure_alert(result, consecutive_failures)
-                dispatch_notifications(alert_msg, screenshot_path=result.screenshot_path, logger=logger)
+                # Compact 1-segment ASCII SMS + send SMS only on 1st failure of an outage to preserve SMS quota
+                concise_sms = (
+                    f"RTA ALERT: Login FAILED on services.rta.gov.eg at {datetime.now().strftime('%H:%M')}. "
+                    "Check Telegram for details."
+                )
+                sms_only_first = str_to_bool(os.getenv("SMS_ONLY_FIRST_FAILURE"), default=True)
+                should_send_sms = (consecutive_failures == 1) if sms_only_first else True
+                dispatch_notifications(
+                    alert_msg,
+                    screenshot_path=result.screenshot_path,
+                    logger=logger,
+                    sms_message=concise_sms,
+                    include_sms=should_send_sms,
+                )
                 if once:
                     return 1
 
