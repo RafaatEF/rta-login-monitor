@@ -414,32 +414,37 @@ def send_telegram_alert(
 
     for chat_id in chat_ids:
         try:
-            resp = HTTP.post(
-                f"https://api.telegram.org/bot{token}/sendMessage",
-                json={
-                    "chat_id": chat_id,
-                    "text": message,
-                    "disable_web_page_preview": True,
-                },
-                timeout=15,
-            )
-            if resp.status_code == 200 and resp.json().get("ok"):
-                logger.info("تم إرسال إشعار Telegram بنجاح إلى chat_id=%s", chat_id)
-                any_sent = True
-            else:
-                logger.error("فشل إرسال رسالة Telegram إلى %s: %s", chat_id, resp.text)
-                continue
-
+            sent_photo = False
             if screenshot_path and screenshot_path.exists():
                 with screenshot_path.open("rb") as img_file:
                     photo_resp = HTTP.post(
                         f"https://api.telegram.org/bot{token}/sendPhoto",
-                        data={"chat_id": chat_id, "caption": "📸 لقطة شاشة لحظة فشل تسجيل الدخول"},
+                        data={"chat_id": chat_id, "caption": message[:1024]},
                         files={"photo": img_file},
                         timeout=25,
                     )
-                if not photo_resp.ok:
-                    logger.warning("تعذر إرفاق لقطة الشاشة في Telegram: %s", photo_resp.text)
+                if photo_resp.status_code == 200 and photo_resp.json().get("ok"):
+                    logger.info("تم إرسال إشعار Telegram مع لقطة الشاشة بنجاح إلى chat_id=%s", chat_id)
+                    any_sent = True
+                    sent_photo = True
+                else:
+                    logger.warning("تعذر إرسال الصورة في Telegram، سيتم إرسال النص: %s", photo_resp.text)
+
+            if not sent_photo:
+                resp = HTTP.post(
+                    f"https://api.telegram.org/bot{token}/sendMessage",
+                    json={
+                        "chat_id": chat_id,
+                        "text": message,
+                        "disable_web_page_preview": True,
+                    },
+                    timeout=15,
+                )
+                if resp.status_code == 200 and resp.json().get("ok"):
+                    logger.info("تم إرسال إشعار Telegram بنجاح إلى chat_id=%s", chat_id)
+                    any_sent = True
+                else:
+                    logger.error("فشل إرسال رسالة Telegram إلى %s: %s", chat_id, resp.text)
         except Exception as exc:
             logger.error("خطأ أثناء الاتصال بـ Telegram API: %s", exc)
 
@@ -653,37 +658,11 @@ def dispatch_notifications(
 
 
 def format_failure_alert(res: CheckResult, consecutive_failures: int) -> str:
-    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    username = os.getenv("RTA_USERNAME", "")
-    url = os.getenv("RTA_URL", "https://services.rta.gov.eg/")
-    lines = [
-        "🚨 تنبيه: فشل تسجيل الدخول إلى بوابة الضرائب العقارية",
-        f"🌐 الموقع: {url}",
-        f"👤 الحساب: {username}",
-        f"⏰ الوقت: {now_str}",
-        f"🔁 عدد المحاولات الفاشلة المتتالية: {consecutive_failures}",
-        f"⏱️ مدة الفحص: {res.duration_sec} ثانية",
-        f"❌ السبب: {res.reason}",
-    ]
-    if res.final_url:
-        lines.append(f"🔗 الرابط الأخير: {res.final_url}")
-    return "\n".join(lines)
+    return (os.getenv("ALERT_MESSAGE") or "").strip() or "Dear TaxOps Team, RETA Down Please Check"
 
 
 def format_recovery_alert(res: CheckResult, previous_failures: int) -> str:
-    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    username = os.getenv("RTA_USERNAME", "")
-    url = os.getenv("RTA_URL", "https://services.rta.gov.eg/")
-    return "\n".join(
-        [
-            "✅ عودة الخدمة: نجح تسجيل الدخول مجدداً إلى بوابة الضرائب العقارية",
-            f"🌐 الموقع: {url}",
-            f"👤 الحساب: {username}",
-            f"⏰ الوقت: {now_str}",
-            f"⏱️ مدة الفحص: {res.duration_sec} ثانية",
-            f"ℹ️ بعد {previous_failures} محاولة فاشلة سابقة.",
-        ]
-    )
+    return (os.getenv("RECOVERY_MESSAGE") or "").strip() or "Dear TaxOps Team, RETA is Back Up (Login OK)"
 
 
 def interactive_telegram_setup(logger: logging.Logger) -> int:
@@ -879,18 +858,13 @@ def run_monitor_loop(logger: logging.Logger, once: bool = False) -> int:
                     result.reason,
                 )
                 alert_msg = format_failure_alert(result, consecutive_failures)
-                # Compact 1-segment ASCII SMS + send SMS only on 1st failure of an outage to preserve SMS quota
-                concise_sms = (
-                    f"RTA ALERT: Login FAILED on services.rta.gov.eg at {datetime.now().strftime('%H:%M')}. "
-                    "Check Telegram for details."
-                )
                 sms_only_first = str_to_bool(os.getenv("SMS_ONLY_FIRST_FAILURE"), default=True)
                 should_send_sms = (consecutive_failures == 1) if sms_only_first else True
                 dispatch_notifications(
                     alert_msg,
                     screenshot_path=result.screenshot_path,
                     logger=logger,
-                    sms_message=concise_sms,
+                    sms_message=alert_msg,
                     include_sms=should_send_sms,
                 )
                 if once:
