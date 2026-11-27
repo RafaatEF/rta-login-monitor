@@ -500,7 +500,11 @@ def send_telegram_to_chat(
                     files={"photo": img_file},
                     timeout=25,
                 )
-            if photo_resp.status_code == 200 and photo_resp.json().get("ok"):
+            p_json = photo_resp.json() if photo_resp.headers.get("content-type", "").startswith("application/json") else {}
+            migrated_id = (p_json.get("parameters") or {}).get("migrate_to_chat_id")
+            if migrated_id:
+                return send_telegram_to_chat(token, str(migrated_id), message, screenshot_path, logger)
+            if photo_resp.status_code == 200 and p_json.get("ok"):
                 logger.info("تم إرسال إشعار Telegram مع لقطة الشاشة بنجاح إلى chat_id=%s", chat_id)
                 return True
             logger.warning("تعذر إرسال الصورة في Telegram، سيتم إرسال النص: %s", photo_resp.text)
@@ -514,7 +518,11 @@ def send_telegram_to_chat(
             },
             timeout=15,
         )
-        if resp.status_code == 200 and resp.json().get("ok"):
+        r_json = resp.json() if resp.headers.get("content-type", "").startswith("application/json") else {}
+        migrated_id = (r_json.get("parameters") or {}).get("migrate_to_chat_id")
+        if migrated_id:
+            return send_telegram_to_chat(token, str(migrated_id), message, None, logger)
+        if resp.status_code == 200 and r_json.get("ok"):
             logger.info("تم إرسال إشعار Telegram بنجاح إلى chat_id=%s", chat_id)
             return True
         logger.error("فشل إرسال رسالة Telegram إلى %s: %s", chat_id, resp.text)
