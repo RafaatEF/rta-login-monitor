@@ -1111,12 +1111,19 @@ def start_telegram_bot_thread(
                         else:
                             cap = f"❌ RETA Live Check FAILED ({live_res.duration_sec}s)\nReason: {live_res.reason}"
                         send_bot_reply(chat_id, cap, live_res.screenshot_path)
+                    elif cmd == "/simulate":
+                        send_bot_reply(
+                            chat_id,
+                            "🧪 Running Telegram-only Outage Simulation (Screenshot + Telegram Voice Call | SMS & Vonage Call EXCLUDED)...",
+                        )
+                        run_outage_simulation(logger, state=state)
                     elif cmd in ("/help", "/start"):
                         help_text = "\n".join(
                             [
                                 "🛡️ TaxOps RETA Monitor Bot Commands:",
                                 "/status — Current status, speed & uptime % (instant)",
                                 "/check — Run live login check + screenshot now",
+                                "/simulate — Simulate outage (Telegram + TG Call ONLY, no SMS/Vonage)",
                                 "/report — Detailed rolling SLA & outage stats",
                                 "/linkgroup — Subscribe this Telegram group to alerts",
                                 "/chatid — Show current chat/group ID",
@@ -1458,6 +1465,59 @@ def run_monitor_loop(
                 pass
 
 
+def run_outage_simulation(logger: logging.Logger, state: Optional[dict[str, Any]] = None) -> int:
+    """
+    Simulate a real portal login failure using a safe dummy account (so production account is never locked),
+    capture the failure screenshot, and trigger ONLY Telegram (message + screenshot) & Telegram Voice Call,
+    strictly EXCLUDING SMS and Vonage phone calls.
+    """
+    load_dotenv(ENV_PATH, override=True)
+    url = os.getenv("RTA_URL", "https://services.rta.gov.eg/").strip()
+    timeout_sec = int((os.getenv("LOGIN_TIMEOUT_SECONDS") or "45").strip() or "45")
+    headless = str_to_bool(os.getenv("HEADLESS"), default=True)
+
+    logger.info("🧪 بدء محاكاة سقوط البوابة (Telegram + Telegram Voice Call فقط — بدون SMS أو مكالمة Vonage)...")
+    start_t = time.monotonic()
+    with sync_playwright() as pw:
+        browser = launch_browser(pw, headless=headless, logger=logger)
+        try:
+            sim_res = _run_check_with_browser(
+                browser=browser,
+                url=url,
+                username="1000000000",
+                password="SimulatedOutageDrill@00",
+                timeout_sec=timeout_sec,
+                start_time=start_t,
+            )
+        finally:
+            try:
+                browser.close()
+            except Exception:
+                pass
+
+    alert_msg = format_failure_alert(sim_res, 1)
+    cur_state = state if state is not None else load_state()
+
+    # 1. Send Telegram message + screenshot to all configured chats & groups (NO SMS, NO Vonage Call)
+    tg_ok = send_telegram_alert(alert_msg, sim_res.screenshot_path, logger)
+    token = (os.getenv("TELEGRAM_BOT_TOKEN") or "").strip()
+    if token:
+        primary = set(get_configured_chat_ids())
+        for extra_cid in cur_state.get("extra_group_ids", []):
+            cid_str = str(extra_cid)
+            if cid_str and cid_str not in primary:
+                tg_ok = send_telegram_to_chat(token, cid_str, alert_msg, sim_res.screenshot_path, logger) or tg_ok
+
+    # 2. Trigger Telegram Voice Call ONLY (CallMeBot)
+    tg_call_ok = send_telegram_voice_call(alert_msg, logger)
+    logger.info(
+        "🧪 اكتملت المحاكاة بنجاح! (Telegram Alert=%s | Telegram Call=%s | SMS=SKIPPED | Vonage Call=SKIPPED)",
+        tg_ok,
+        tg_call_ok,
+    )
+    return 0 if (tg_ok or tg_call_ok) else 1
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="RTA Portal Enterprise Login Health Monitor & Alert Tool")
     parser.add_argument("--once", action="store_true", help="تشغيل فحص واحد فقط ثم الخروج")
@@ -1467,6 +1527,11 @@ def main() -> int:
         default=None,
         help="تشغيل الفحص المتكرر (كل 30 ثانية) لمدة محددة بالثواني ثم الخروج",
     )
+    parser.add_argument(
+        "--simulate-outage",
+        action="store_true",
+        help="محاكاة عطل كاملة على تليجرام + مكالمة تليجرام فقط (مع استثناء SMS ومكالمات Vonage)",
+    )
     parser.add_argument("--test-alert", action="store_true", help="إرسال إشعار تجريبي للتحقق من إعدادات Telegram / SMS")
     parser.add_argument("--setup-telegram", action="store_true", help="معالج تفاعلي لربط بوت تليجرام واستخراج Chat ID تلقائياً")
     args = parser.parse_args()
@@ -1475,6 +1540,8 @@ def main() -> int:
 
     if args.setup_telegram:
         return interactive_telegram_setup(logger)
+    if args.simulate_outage:
+        return run_outage_simulation(logger)
     if args.test_alert:
         return send_test_notification(logger)
 
