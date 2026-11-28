@@ -13,6 +13,7 @@ RTA Portal Enterprise Login Monitor & Alert Tool (TaxOps Edition)
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
 import json
@@ -738,31 +739,35 @@ def send_telegram_voice_call(message: str, logger: logging.Logger) -> bool:
     if not users_raw:
         return False
 
-    users = [u.strip() for u in users_raw.split(",") if u.strip()]
+    users = list(dict.fromkeys(u.strip() for u in users_raw.split(",") if u.strip()))
     voice_lang = (os.getenv("CALLMEBOT_VOICE_LANG") or "en-US-Standard-C").strip() or "en-US-Standard-C"
-    any_ok = False
 
-    for user in users:
+    def _dial_one(user: str) -> bool:
         target = user if (user.startswith("@") or user.startswith("+")) else (f"+2{user}" if user.startswith("01") else f"@{user}")
+        local_http = create_http_session()
         try:
-            # CallMeBot requires literal '+' or '@' in ?user= without percent-encoding '%2B'
             call_url = (
                 f"http://api.callmebot.com/start.php?user={target}"
                 f"&text={quote_plus(message[:240])}&lang={quote_plus(voice_lang)}&rpt=2&cc=no&timeout=45"
             )
-            resp = HTTP.get(call_url, timeout=25)
-            body_txt = resp.text[:300]
-            if resp.ok and ("Call" in body_txt or "Queued" in body_txt or "Success" in body_txt or "line" in body_txt.lower()):
+            resp = local_http.get(call_url, timeout=30)
+            body_txt = resp.text[:350]
+            if resp.ok and ("Autorization OK" in body_txt or "Call" in body_txt or "Queued" in body_txt):
                 logger.info("📞 تم بدء مكالمة صوتية على تليجرام عبر CallMeBot إلى %s", target)
-                any_ok = True
-            elif "not authorized" in body_txt.lower() or "authorize" in body_txt.lower():
-                logger.warning("📞 يلزم الضغط على Start مرة واحدة في @CallMeBot_txtbot لتفعيل مكالمات تليجرام لـ %s", target)
-            else:
-                logger.info("📞 استجابة مكالمة تليجرام (%s): %s", target, body_txt.strip())
-                any_ok = resp.ok or any_ok
+                return True
+            if "not authorized" in body_txt.lower() or "authorize" in body_txt.lower():
+                logger.warning("📞 حساب %s لم يفعّل تصريح CallMeBot بعد (https://api2.callmebot.com/txt/auth.php)", target)
+                return False
+            logger.info("📞 استجابة مكالمة تليجرام (%s): %s", target, body_txt.strip())
+            return resp.ok
         except Exception as exc:
             logger.error("خطأ أثناء بدء مكالمة تليجرام لـ %s: %s", target, exc)
-    return any_ok
+            return False
+
+    # Dial all team members simultaneously in parallel so everyone rings at the exact same second
+    with ThreadPoolExecutor(max_workers=max(1, len(users))) as pool:
+        results = list(pool.map(_dial_one, users))
+    return any(results)
 
 
 def send_phone_voice_call(message: str, logger: logging.Logger) -> bool:
