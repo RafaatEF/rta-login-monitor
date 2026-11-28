@@ -1130,21 +1130,32 @@ def start_telegram_bot_thread(
 
     bot_http = create_http_session()
 
-    def send_bot_reply(chat_id: str, text: str, photo_path: Optional[Path] = None) -> None:
+    def send_bot_reply(
+        chat_id: str,
+        text: str,
+        photo_path: Optional[Path] = None,
+        reply_to_message_id: Optional[int] = None,
+    ) -> None:
         try:
             if photo_path and photo_path.exists():
+                data_payload: dict[str, Any] = {"chat_id": chat_id, "caption": text[:1024]}
+                if reply_to_message_id:
+                    data_payload["reply_to_message_id"] = reply_to_message_id
                 with photo_path.open("rb") as f:
                     pr = bot_http.post(
                         f"https://api.telegram.org/bot{token}/sendPhoto",
-                        data={"chat_id": chat_id, "caption": text[:1024]},
+                        data=data_payload,
                         files={"photo": f},
                         timeout=25,
                     )
                 if pr.ok:
                     return
+            json_payload: dict[str, Any] = {"chat_id": chat_id, "text": text, "disable_web_page_preview": True}
+            if reply_to_message_id:
+                json_payload["reply_to_message_id"] = reply_to_message_id
             bot_http.post(
                 f"https://api.telegram.org/bot{token}/sendMessage",
-                json={"chat_id": chat_id, "text": text, "disable_web_page_preview": True},
+                json=json_payload,
                 timeout=15,
             )
         except Exception as exc:
@@ -1211,6 +1222,15 @@ def start_telegram_bot_thread(
                     if (chat_id not in allowed_ids) and (sender_id not in allowed_ids):
                         continue
 
+                    msg_id = msg.get("message_id")
+                    if sender.get("username") == "GroupAnonymousBot":
+                        who_display = "Anonymous Admin"
+                    else:
+                        full_n = f"{sender.get('first_name', '')} {sender.get('last_name', '')}".strip()
+                        u_tag = f" (@{sender['username']})" if sender.get("username") else ""
+                        who_display = f"{full_n}{u_tag}".strip() or "TaxOps Member"
+                    by_footer = f"\n👤 Requested by: {who_display}" if chat_id.startswith("-") else ""
+
                     if cmd == "/linkgroup":
                         extra_groups = [str(g) for g in state.get("extra_group_ids", [])]
                         if chat_id not in extra_groups and chat_id not in get_configured_chat_ids():
@@ -1218,29 +1238,37 @@ def start_telegram_bot_thread(
                             state["extra_group_ids"] = extra_groups
                         send_bot_reply(
                             chat_id,
-                            f"✅ TaxOps Group/Chat ({chat_id}) linked! Outage alerts & screenshots will be delivered here too.",
+                            f"✅ TaxOps Group/Chat ({chat_id}) linked! Outage alerts & screenshots will be delivered here too.{by_footer}",
+                            reply_to_message_id=msg_id,
                         )
                     elif cmd == "/status":
-                        send_bot_reply(chat_id, build_status_report_text(state))
+                        send_bot_reply(chat_id, f"{build_status_report_text(state)}{by_footer}", reply_to_message_id=msg_id)
                     elif cmd == "/report":
-                        send_bot_reply(chat_id, build_status_report_text(state, header="📈 RETA SLA & Uptime Summary (TaxOps)"))
+                        send_bot_reply(
+                            chat_id,
+                            f"{build_status_report_text(state, header='📈 RETA SLA & Uptime Summary (TaxOps)')}{by_footer}",
+                            reply_to_message_id=msg_id,
+                        )
                     elif cmd == "/check":
-                        send_bot_reply(chat_id, "⏳ Running live RETA login & post-login API check with screenshot...")
-                        # Run in an isolated Playwright session on this thread for 100% thread safety
+                        send_bot_reply(
+                            chat_id,
+                            f"⏳ Running live RETA login & post-login API check with screenshot...{by_footer}",
+                            reply_to_message_id=msg_id,
+                        )
                         live_res = check_rta_login(logger, shared_browser=None, capture_success_screenshot=True)
                         if live_res.success:
-                            cap = f"✅ RETA Live Check OK ({live_res.duration_sec}s) — Login & Home APIs Healthy"
+                            cap = f"✅ RETA Live Check OK ({live_res.duration_sec}s) — Login & Home APIs Healthy{by_footer}"
                         else:
-                            cap = f"❌ RETA Live Check FAILED ({live_res.duration_sec}s)\nReason: {live_res.reason}"
-                        send_bot_reply(chat_id, cap, live_res.screenshot_path)
+                            cap = f"❌ RETA Live Check FAILED ({live_res.duration_sec}s)\nReason: {live_res.reason}{by_footer}"
+                        send_bot_reply(chat_id, cap, live_res.screenshot_path, reply_to_message_id=msg_id)
                     elif cmd == "/ack":
-                        who = sender.get("first_name") or sender.get("username") or "TaxOps Engineer"
                         state["incident_acked"] = True
-                        state["incident_acked_by"] = f"{who} at {datetime.now().strftime('%H:%M')}"
+                        state["incident_acked_by"] = f"{who_display} at {datetime.now().strftime('%H:%M')}"
                         save_state_obj(state)
                         send_bot_reply(
                             chat_id,
-                            f"👷 Incident Acknowledged by {who}!\nRepeat failure alerts & auto-escalation calls are paused until RETA recovers.",
+                            f"👷 Incident Acknowledged by {who_display}!\nRepeat failure alerts & auto-escalation calls are paused until RETA recovers.",
+                            reply_to_message_id=msg_id,
                         )
                     elif cmd == "/mute":
                         parts = text.split()
@@ -1254,14 +1282,19 @@ def start_telegram_bot_thread(
                         until_str = datetime.fromtimestamp(state["mute_until_ts"]).strftime("%H:%M")
                         send_bot_reply(
                             chat_id,
-                            f"🔕 Maintenance Mute Enabled for {mins} minutes (until {until_str} Cairo).\nAlerts will automatically resume afterwards! (Send /unmute anytime).",
+                            f"🔕 Maintenance Mute Enabled for {mins} minutes (until {until_str} Cairo) by {who_display}.\nAlerts will automatically resume afterwards! (Send /unmute anytime).",
+                            reply_to_message_id=msg_id,
                         )
                     elif cmd == "/unmute":
                         state["mute_until_ts"] = 0.0
                         state["incident_acked"] = False
                         state["incident_acked_by"] = ""
                         save_state_obj(state)
-                        send_bot_reply(chat_id, "🔔 Alerts Unmuted! Full 24/7 notifications & voice calls are active.")
+                        send_bot_reply(
+                            chat_id,
+                            f"🔔 Alerts Unmuted by {who_display}! Full 24/7 notifications & voice calls are active.",
+                            reply_to_message_id=msg_id,
+                        )
                     elif cmd == "/ssl":
                         try:
                             info = check_ssl_certificate(os.getenv("RTA_URL", "https://services.rta.gov.eg/").strip())
@@ -1272,15 +1305,17 @@ def start_telegram_bot_thread(
                                     f"• Status: {'Valid 🟢' if info['days_left'] > 14 else 'Expiring Soon ⚠️'}\n"
                                     f"• Days Remaining: {info['days_left']} days\n"
                                     f"• Expiry Date: {info['expires_at']}\n"
-                                    f"• Issuer: {info['issuer']}"
+                                    f"• Issuer: {info['issuer']}{by_footer}"
                                 ),
+                                reply_to_message_id=msg_id,
                             )
                         except Exception as ssl_exc:
-                            send_bot_reply(chat_id, f"❌ SSL Check Error: {ssl_exc}")
+                            send_bot_reply(chat_id, f"❌ SSL Check Error: {ssl_exc}", reply_to_message_id=msg_id)
                     elif cmd == "/simulate":
                         send_bot_reply(
                             chat_id,
-                            "🧪 Running Telegram-only Outage Simulation (Screenshot + Telegram Voice Call | SMS & Vonage Call EXCLUDED)...",
+                            f"🧪 Running Telegram-only Outage Simulation (Screenshot + Telegram Voice Call | SMS & Vonage Call EXCLUDED)...{by_footer}",
+                            reply_to_message_id=msg_id,
                         )
                         run_outage_simulation(logger, state=state)
                     elif cmd in ("/help", "/start"):
@@ -1298,7 +1333,7 @@ def start_telegram_bot_thread(
                                 "/linkgroup — Subscribe this Telegram group to alerts",
                             ]
                         )
-                        send_bot_reply(chat_id, help_text)
+                        send_bot_reply(chat_id, f"{help_text}{by_footer}", reply_to_message_id=msg_id)
 
                 if updates:
                     save_state_obj(state)
