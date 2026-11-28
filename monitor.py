@@ -15,18 +15,19 @@ from __future__ import annotations
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 import logging
 from logging.handlers import RotatingFileHandler
 import os
 from pathlib import Path
+import socket
 import ssl
 import sys
 import threading
 import time
 from typing import Any, Optional
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, urlparse
 import uuid
 
 import base64
@@ -92,6 +93,7 @@ class CheckResult:
     http_status: Optional[int] = None
     screenshot_path: Optional[Path] = None
     post_login_apis_ok: bool = True
+    failure_layer: str = ""
 
 
 def setup_logging() -> logging.Logger:
@@ -350,12 +352,16 @@ def _run_check_with_browser(
             screenshot_path = None
 
         if post_errors:
+            fail_layer = "⚙️ Post-Login Core Services (/config or /getlookups)"
             fail_reason = f"نجح الدخول لكن فشلت خدمات البوابة الداخلية ({', '.join(post_errors)})"
         elif not login_state["received"]:
+            fail_layer = "🔐 Auth Backend Timeout (/be/retaapp/login)"
             fail_reason = f"انتهت المهلة ({timeout_sec} ثانية) دون استجابة من خادم تسجيل الدخول (/be/retaapp/login)"
         elif http_status != 200:
+            fail_layer = f"🔐 Auth Backend HTTP {http_status} (/be/retaapp/login)"
             fail_reason = f"خادم تسجيل الدخول أرجع خطأ HTTP {http_status}" + (f" ({api_msg})" if api_msg else "")
         else:
+            fail_layer = f"🔐 Auth Login Rejected (code={api_code})"
             fail_reason = f"رفض تسجيل الدخول (status_code={api_code}): {api_msg or 'سبب غير معروف'}"
 
         return CheckResult(
@@ -368,6 +374,7 @@ def _run_check_with_browser(
             http_status=http_status,
             screenshot_path=screenshot_path,
             post_login_apis_ok=not bool(post_errors),
+            failure_layer=fail_layer,
         )
 
     except Exception as inner_exc:
@@ -378,13 +385,19 @@ def _run_check_with_browser(
             prune_old_screenshots()
         except Exception:
             screenshot_path = None
+        err_str = str(inner_exc)
+        if "getmobileconfp" in err_str:
+            layer = "🔑 Pre-Login Crypto Config (/getmobileconfp)"
+        else:
+            layer = "🌐 Frontend / Network / WAF Layer"
         return CheckResult(
             success=False,
-            reason=str(inner_exc),
+            reason=err_str,
             duration_sec=round(time.monotonic() - start_time, 2),
             final_url=page.url if not page.is_closed() else "",
             http_status=login_state["http_status"],
             screenshot_path=screenshot_path,
+            failure_layer=layer,
         )
     finally:
         try:
@@ -886,12 +899,95 @@ def dispatch_notifications(
     return sent_any
 
 
+def format_human_duration(seconds: float) -> str:
+    sec = max(0, int(round(seconds)))
+    if sec < 60:
+        return f"{sec}s"
+    mins, rem_s = divmod(sec, 60)
+    if mins < 60:
+        return f"{mins}m {rem_s}s"
+    hrs, rem_m = divmod(mins, 60)
+    return f"{hrs}h {rem_m}m {rem_s}s"
+
+
+def check_ssl_certificate(target_url: str = "https://services.rta.gov.eg/") -> dict[str, Any]:
+    """Inspect TLS/SSL certificate expiration and issuer for target_url."""
+    parsed = urlparse(target_url)
+    host = parsed.hostname or "services.rta.gov.eg"
+    port = parsed.port or 443
+    ctx = ssl.create_default_context()
+    with socket.create_connection((host, port), timeout=10) as sock:
+        with ctx.wrap_socket(sock, server_hostname=host) as ssock:
+            cert = ssock.getpeercert()
+
+    not_after_str = cert.get("notAfter", "")
+    # Format e.g. 'Nov 15 23:59:59 2027 GMT'
+    exp_dt = datetime.strptime(not_after_str, "%b %d %H:%M:%S %Y %Z")
+    days_left = (exp_dt - datetime.now(timezone.utc).replace(tzinfo=None)).days
+    issuer_parts = dict(x[0] for x in cert.get("issuer", []))
+    issuer_name = issuer_parts.get("organizationName") or issuer_parts.get("commonName") or "Unknown CA"
+    return {
+        "host": host,
+        "days_left": days_left,
+        "expires_at": exp_dt.strftime("%Y-%m-%d"),
+        "issuer": issuer_name,
+    }
+
+
+def maybe_check_ssl_expiry(state: dict[str, Any], logger: logging.Logger) -> None:
+    stats = state.setdefault("stats", default_stats())
+    today_str = datetime.now().strftime("%Y-%m-%d")
+    if stats.get("last_ssl_check_date") == today_str and stats.get("ssl_days_left") is not None:
+        return
+
+    try:
+        url = os.getenv("RTA_URL", "https://services.rta.gov.eg/").strip()
+        info = check_ssl_certificate(url)
+        days_left = int(info["days_left"])
+        stats["ssl_days_left"] = days_left
+        stats["ssl_expires_at"] = info["expires_at"]
+        stats["ssl_issuer"] = info["issuer"]
+        stats["last_ssl_check_date"] = today_str
+        save_state_obj(state)
+
+        warn_days = int((os.getenv("SSL_WARN_DAYS") or "14").strip() or "14")
+        if days_left <= warn_days and stats.get("last_ssl_alert_date") != today_str:
+            warn_msg = (
+                f"Dear TaxOps Team, Warning: RETA SSL Certificate expires in {days_left} days "
+                f"({info['expires_at']} | Issuer: {info['issuer']})!"
+            )
+            dispatch_all_targets(state, warn_msg, screenshot_path=None, logger=logger, include_sms=False)
+            stats["last_ssl_alert_date"] = today_str
+            save_state_obj(state)
+    except Exception as exc:
+        logger.debug("تعذر فحص شهادة SSL: %s", exc)
+
+
+def ping_deadman_heartbeat(logger: logging.Logger) -> None:
+    ping_url = (os.getenv("HEARTBEAT_PING_URL") or "").strip()
+    if not ping_url:
+        return
+    try:
+        HTTP.get(ping_url, timeout=8)
+    except Exception as exc:
+        logger.debug("تعذر إرسال نبضة Heartbeat: %s", exc)
+
+
 def format_failure_alert(res: CheckResult, consecutive_failures: int) -> str:
+    headline = (os.getenv("ALERT_MESSAGE") or "").strip() or "Dear TaxOps Team, RETA Down Please Check"
+    layer = res.failure_layer or "🌐 Portal / Login Service"
+    return f"{headline}\n🔍 Layer: {layer}\n💡 Send /ack in group once handled to pause repeat calls."
+
+
+def format_sms_and_voice_alert() -> str:
     return (os.getenv("ALERT_MESSAGE") or "").strip() or "Dear TaxOps Team, RETA Down Please Check"
 
 
-def format_recovery_alert(res: CheckResult, previous_failures: int) -> str:
-    return (os.getenv("RECOVERY_MESSAGE") or "").strip() or "Dear TaxOps Team, RETA is Back Up (Login OK)"
+def format_recovery_alert(res: CheckResult, previous_failures: int, downtime_sec: Optional[float] = None) -> str:
+    headline = (os.getenv("RECOVERY_MESSAGE") or "").strip() or "Dear TaxOps Team, RETA is Back Up (Login OK)"
+    if downtime_sec is not None and downtime_sec > 0:
+        return f"{headline}\n⏱️ Total Downtime: {format_human_duration(downtime_sec)}"
+    return headline
 
 
 def format_slow_warning(duration_sec: float, threshold_sec: float) -> str:
@@ -910,6 +1006,11 @@ def default_stats() -> dict[str, Any]:
         "window_max_sec": 0.0,
         "last_duration_sec": 0.0,
         "last_report_date": "",
+        "ssl_days_left": None,
+        "ssl_expires_at": "",
+        "ssl_issuer": "",
+        "last_ssl_check_date": "",
+        "last_ssl_alert_date": "",
     }
 
 
@@ -918,6 +1019,11 @@ def load_state() -> dict[str, Any]:
         "consecutive_failures": 0,
         "consecutive_slow": 0,
         "slow_alert_active": False,
+        "incident_acked": False,
+        "incident_acked_by": "",
+        "outage_started_ts": None,
+        "last_escalation_call_ts": 0.0,
+        "mute_until_ts": 0.0,
         "last_ok": None,
         "last_reason": "",
         "updated_at": "",
@@ -946,6 +1052,10 @@ def save_state_obj(state: dict[str, Any]) -> None:
         pass
 
 
+def is_alerts_muted(state: dict[str, Any]) -> bool:
+    return float(state.get("mute_until_ts") or 0.0) > time.time()
+
+
 def build_status_report_text(state: dict[str, Any], header: str = "📊 RETA Portal Status (TaxOps)") -> str:
     stats = state.get("stats") or default_stats()
     w_checks = int(stats.get("window_checks", 0))
@@ -961,16 +1071,23 @@ def build_status_report_text(state: dict[str, Any], header: str = "📊 RETA Por
     status_str = "UP 🟢" if last_ok is True else ("DOWN 🔴" if last_ok is False else "STARTING ⏳")
     updated_at = state.get("updated_at") or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-    return "\n".join(
-        [
-            header,
-            f"• Current Status: {status_str}",
-            f"• Uptime (Window): {uptime_pct}%",
-            f"• Checks: {w_checks} | Outages: {w_outages}",
-            f"• Login Speed: Last {last_dur}s | Avg {avg_sec}s | Max {w_max}s",
-            f"• Last Check: {updated_at}",
-        ]
-    )
+    lines = [
+        header,
+        f"• Current Status: {status_str}",
+        f"• Uptime (Window): {uptime_pct}%",
+        f"• Checks: {w_checks} | Outages: {w_outages}",
+        f"• Login Speed: Last {last_dur}s | Avg {avg_sec}s | Max {w_max}s",
+    ]
+    ssl_days = stats.get("ssl_days_left")
+    if ssl_days is not None:
+        lines.append(f"• SSL Certificate: Valid ({ssl_days} days left, exp {stats.get('ssl_expires_at')})")
+    if is_alerts_muted(state):
+        rem_m = max(1, int((float(state["mute_until_ts"]) - time.time()) // 60))
+        lines.append(f"• Mute Mode: 🔕 Muted ({rem_m}m remaining)")
+    elif state.get("incident_acked"):
+        lines.append(f"• Incident Acked: 👷 Yes ({state.get('incident_acked_by')})")
+    lines.append(f"• Last Check: {updated_at}")
+    return "\n".join(lines)
 
 
 def maybe_send_daily_digest(state: dict[str, Any], logger: logging.Logger) -> None:
@@ -1116,6 +1233,50 @@ def start_telegram_bot_thread(
                         else:
                             cap = f"❌ RETA Live Check FAILED ({live_res.duration_sec}s)\nReason: {live_res.reason}"
                         send_bot_reply(chat_id, cap, live_res.screenshot_path)
+                    elif cmd == "/ack":
+                        who = sender.get("first_name") or sender.get("username") or "TaxOps Engineer"
+                        state["incident_acked"] = True
+                        state["incident_acked_by"] = f"{who} at {datetime.now().strftime('%H:%M')}"
+                        save_state_obj(state)
+                        send_bot_reply(
+                            chat_id,
+                            f"👷 Incident Acknowledged by {who}!\nRepeat failure alerts & auto-escalation calls are paused until RETA recovers.",
+                        )
+                    elif cmd == "/mute":
+                        parts = text.split()
+                        mins = 30
+                        if len(parts) > 1:
+                            raw_arg = parts[1].lower().rstrip("m")
+                            if raw_arg.isdigit():
+                                mins = max(1, min(720, int(raw_arg)))
+                        state["mute_until_ts"] = time.time() + (mins * 60)
+                        save_state_obj(state)
+                        until_str = datetime.fromtimestamp(state["mute_until_ts"]).strftime("%H:%M")
+                        send_bot_reply(
+                            chat_id,
+                            f"🔕 Maintenance Mute Enabled for {mins} minutes (until {until_str} Cairo).\nAlerts will automatically resume afterwards! (Send /unmute anytime).",
+                        )
+                    elif cmd == "/unmute":
+                        state["mute_until_ts"] = 0.0
+                        state["incident_acked"] = False
+                        state["incident_acked_by"] = ""
+                        save_state_obj(state)
+                        send_bot_reply(chat_id, "🔔 Alerts Unmuted! Full 24/7 notifications & voice calls are active.")
+                    elif cmd == "/ssl":
+                        try:
+                            info = check_ssl_certificate(os.getenv("RTA_URL", "https://services.rta.gov.eg/").strip())
+                            send_bot_reply(
+                                chat_id,
+                                (
+                                    f"🔐 SSL Certificate Status ({info['host']}):\n"
+                                    f"• Status: {'Valid 🟢' if info['days_left'] > 14 else 'Expiring Soon ⚠️'}\n"
+                                    f"• Days Remaining: {info['days_left']} days\n"
+                                    f"• Expiry Date: {info['expires_at']}\n"
+                                    f"• Issuer: {info['issuer']}"
+                                ),
+                            )
+                        except Exception as ssl_exc:
+                            send_bot_reply(chat_id, f"❌ SSL Check Error: {ssl_exc}")
                     elif cmd == "/simulate":
                         send_bot_reply(
                             chat_id,
@@ -1126,12 +1287,15 @@ def start_telegram_bot_thread(
                         help_text = "\n".join(
                             [
                                 "🛡️ TaxOps RETA Monitor Bot Commands:",
-                                "/status — Current status, speed & uptime % (instant)",
+                                "/status — Current status, SSL, speed & uptime %",
                                 "/check — Run live login check + screenshot now",
-                                "/simulate — Simulate outage (Telegram + TG Call ONLY, no SMS/Vonage)",
+                                "/ack — Acknowledge outage & stop repeat calls",
+                                "/mute [mins] — Pause alerts during maintenance (e.g. /mute 30)",
+                                "/unmute — Resume alerts immediately",
+                                "/ssl — Inspect RETA SSL certificate expiry",
+                                "/simulate — Simulate outage (Telegram + TG Call ONLY)",
                                 "/report — Detailed rolling SLA & outage stats",
                                 "/linkgroup — Subscribe this Telegram group to alerts",
-                                "/chatid — Show current chat/group ID",
                             ]
                         )
                         send_bot_reply(chat_id, help_text)
@@ -1367,19 +1531,26 @@ def run_monitor_loop(
                     stats["last_duration_sec"] = result.duration_sec
 
                     if consecutive_failures > 0 and alert_on_recovery:
-                        recovery_msg = format_recovery_alert(result, consecutive_failures)
-                        dispatch_all_targets(
-                            state,
-                            recovery_msg,
-                            screenshot_path=None,
-                            logger=logger,
-                            include_sms=False,
-                        )
+                        started_ts = state.get("outage_started_ts")
+                        downtime_sec = (time.time() - float(started_ts)) if started_ts else None
+                        recovery_msg = format_recovery_alert(result, consecutive_failures, downtime_sec=downtime_sec)
+                        if not is_alerts_muted(state):
+                            dispatch_all_targets(
+                                state,
+                                recovery_msg,
+                                screenshot_path=None,
+                                logger=logger,
+                                include_sms=False,
+                            )
 
                     # Feature 2: Slow Login Early Warning (Telegram only)
                     if result.duration_sec >= slow_threshold:
                         state["consecutive_slow"] = int(state.get("consecutive_slow", 0)) + 1
-                        if state["consecutive_slow"] >= slow_consecutive_limit and not state.get("slow_alert_active"):
+                        if (
+                            state["consecutive_slow"] >= slow_consecutive_limit
+                            and not state.get("slow_alert_active")
+                            and not is_alerts_muted(state)
+                        ):
                             slow_msg = format_slow_warning(result.duration_sec, slow_threshold)
                             logger.warning("⏱️ بطء ملحوظ في تسجيل الدخول (%s ثانية)", result.duration_sec)
                             dispatch_all_targets(
@@ -1395,13 +1566,18 @@ def run_monitor_loop(
                         state["slow_alert_active"] = False
 
                     state["consecutive_failures"] = 0
+                    state["incident_acked"] = False
+                    state["incident_acked_by"] = ""
+                    state["outage_started_ts"] = None
+                    state["last_escalation_call_ts"] = 0.0
                     state["last_ok"] = True
                     state["last_reason"] = result.reason
                     save_state_obj(state)
                     last_exit_code = 0
 
-                    # Feature 4: Check if 9:00 AM Daily Digest is due
+                    maybe_check_ssl_expiry(state, logger)
                     maybe_send_daily_digest(state, logger)
+                    ping_deadman_heartbeat(logger)
 
                     if once:
                         break
@@ -1412,6 +1588,9 @@ def run_monitor_loop(
                     state["last_reason"] = result.reason
                     if consecutive_failures == 1:
                         stats["window_outages"] = int(stats.get("window_outages", 0)) + 1
+                        state["outage_started_ts"] = time.time()
+                        state["incident_acked"] = False
+                        state["incident_acked_by"] = ""
                     save_state_obj(state)
                     last_exit_code = 1
 
@@ -1421,17 +1600,49 @@ def run_monitor_loop(
                         result.duration_sec,
                         result.reason,
                     )
-                    alert_msg = format_failure_alert(result, consecutive_failures)
-                    sms_only_first = str_to_bool(os.getenv("SMS_ONLY_FIRST_FAILURE"), default=True)
-                    should_send_sms = (consecutive_failures == 1) if sms_only_first else True
-                    dispatch_all_targets(
-                        state,
-                        alert_msg,
-                        screenshot_path=result.screenshot_path,
-                        logger=logger,
-                        sms_message=alert_msg,
-                        include_sms=should_send_sms,
-                    )
+
+                    escalation_interval = int((os.getenv("ESCALATION_INTERVAL_SECONDS") or "180").strip() or "180")
+                    short_voice_sms_msg = format_sms_and_voice_alert()
+
+                    if is_alerts_muted(state):
+                        logger.info("🔕 التنبيهات مكتومة مؤقتاً بسبب وضع الصيانة (/mute).")
+                    elif state.get("incident_acked"):
+                        logger.info("👷 العطل مستلم بالفعل (%s) — تم إيقاف تكرار التنبيه والرن.", state.get("incident_acked_by"))
+                    elif consecutive_failures == 1:
+                        # Initial confirmed outage -> fire ALL channels (Telegram + SMS + Vonage Call + Telegram Call)
+                        alert_msg = format_failure_alert(result, consecutive_failures)
+                        state["last_escalation_call_ts"] = time.time()
+                        save_state_obj(state)
+                        dispatch_all_targets(
+                            state,
+                            alert_msg,
+                            screenshot_path=result.screenshot_path,
+                            logger=logger,
+                            sms_message=short_voice_sms_msg,
+                            include_sms=True,
+                        )
+                    else:
+                        # Ongoing unacknowledged outage -> check 3-minute Auto-Escalation!
+                        since_last_call = time.time() - float(state.get("last_escalation_call_ts") or 0.0)
+                        outage_elapsed = time.time() - float(state.get("outage_started_ts") or time.time())
+                        if since_last_call >= escalation_interval:
+                            esc_msg = (
+                                f"{format_sms_and_voice_alert()}\n"
+                                f"🔍 Layer: {result.failure_layer or 'Portal'}\n"
+                                f"🚨 Unacknowledged for {format_human_duration(outage_elapsed)} — Re-ringing TaxOps on Telegram! Send /ack to silence."
+                            )
+                            state["last_escalation_call_ts"] = time.time()
+                            save_state_obj(state)
+                            # Send Telegram photo reminder + re-ring free Telegram Voice Call ONLY (no extra SMS/Vonage charge!)
+                            dispatch_all_targets(
+                                state,
+                                esc_msg,
+                                screenshot_path=result.screenshot_path,
+                                logger=logger,
+                                include_sms=False,
+                            )
+                            if str_to_bool(os.getenv("TELEGRAM_CALL_ENABLED"), default=False):
+                                send_telegram_voice_call(short_voice_sms_msg, logger)
 
                     maybe_send_daily_digest(state, logger)
                     if once:

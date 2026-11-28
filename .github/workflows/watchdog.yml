@@ -1,0 +1,67 @@
+name: Self-Healing Monitor Watchdog (Dead-Man Switch)
+
+on:
+  schedule:
+    - cron: "*/20 * * * *"
+  workflow_dispatch:
+
+jobs:
+  watchdog:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Verify Continuous Monitor Is Alive & Self-Heal If Needed
+        env:
+          GH_PAT: ${{ secrets.GH_PAT }}
+          TG_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TG_CHATS: ${{ secrets.TELEGRAM_CHAT_ID }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - << 'EOF'
+          import os, sys, time, urllib.request, json
+          from datetime import datetime, timezone
+
+          pat = os.environ.get("GH_PAT", "").strip()
+          repo = os.environ["REPO"]
+          if not pat:
+              print("No GH_PAT configured, skipping watchdog.")
+              sys.exit(0)
+
+          headers = {
+              "Authorization": f"Bearer {pat}",
+              "Accept": "application/vnd.github+json",
+              "User-Agent": "rta-watchdog",
+          }
+
+          req = urllib.request.Request(
+              f"https://api.github.com/repos/{repo}/actions/workflows/rta_monitor.yml/runs?per_page=5",
+              headers=headers,
+          )
+          data = json.loads(urllib.request.urlopen(req, timeout=20).read().decode())
+          runs = data.get("workflow_runs", [])
+
+          active = [r for r in runs if r.get("status") in ("in_progress", "queued", "waiting")]
+          if active:
+              print(f"Healthy: {len(active)} active monitor run(s) found (id={active[0]['id']}).")
+              sys.exit(0)
+
+          # Check how long ago the last run updated
+          stale = True
+          if runs:
+              upd_str = runs[0]["updated_at"].replace("Z", "+00:00")
+              age_sec = (datetime.now(timezone.utc) - datetime.fromisoformat(upd_str)).total_seconds()
+              print(f"No active run; latest run finished {int(age_sec)}s ago.")
+              if age_sec < 180:
+                  stale = False
+
+          if stale:
+              print("Monitor appears idle -> Self-healing by dispatching rta_monitor.yml!")
+              disp_req = urllib.request.Request(
+                  f"https://api.github.com/repos/{repo}/actions/workflows/rta_monitor.yml/dispatches",
+                  data=json.dumps({"ref": "main"}).encode(),
+                  headers={**headers, "Content-Type": "application/json"},
+                  method="POST",
+              )
+              urllib.request.urlopen(disp_req, timeout=20)
+              print("Successfully revived rta_monitor.yml!")
+          EOF
