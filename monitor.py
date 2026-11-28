@@ -37,6 +37,7 @@ from dotenv import load_dotenv, set_key
 from playwright.sync_api import (
     Browser,
     Playwright,
+    Request,
     Response,
     TimeoutError as PlaywrightTimeoutError,
     sync_playwright,
@@ -168,7 +169,25 @@ def _run_check_with_browser(
 ) -> CheckResult:
     conf_state: dict[str, Any] = {"ok": False, "status": None}
     login_state: dict[str, Any] = {"received": False, "http_status": None, "body": None}
-    post_login_state: dict[str, Any] = {"config_status": None, "lookups_status": None, "errors": []}
+    post_login_state: dict[str, Any] = {
+        "config_status": None,
+        "config_ok": False,
+        "lookups_status": None,
+        "errors": [],
+    }
+
+    def handle_request_failed(req: Request) -> None:
+        req_url = req.url
+        if "/be/retaapp/" not in req_url:
+            return
+        err_txt = (req.failure or "network timeout/aborted")
+        endpoint = req_url.rsplit("/", 1)[-1]
+        if "/login" in req_url:
+            login_state["received"] = True
+            login_state["http_status"] = 0
+            login_state["body"] = {"raw": f"Request failed: {err_txt}"}
+        elif endpoint in ("config", "getlookups"):
+            post_login_state["errors"].append(f"{endpoint} failed ({err_txt})")
 
     def handle_response(resp: Response) -> None:
         resp_url = resp.url
@@ -188,6 +207,18 @@ def _run_check_with_browser(
                 post_login_state["config_status"] = resp.status
                 if resp.status >= 400:
                     post_login_state["errors"].append(f"config HTTP {resp.status}")
+                else:
+                    try:
+                        cfg_body = resp.json()
+                        cfg_code = str(cfg_body.get("status_code", "0"))
+                        if "confResp" in cfg_body and cfg_body.get("confResp"):
+                            post_login_state["config_ok"] = True
+                        elif cfg_code not in ("0", ""):
+                            post_login_state["errors"].append(f"config status_code={cfg_code}")
+                        else:
+                            post_login_state["config_ok"] = True
+                    except Exception:
+                        post_login_state["errors"].append("config invalid JSON")
             elif "/be/retaapp/getlookups" in resp_url:
                 post_login_state["lookups_status"] = resp.status
                 if resp.status >= 400:
@@ -212,6 +243,7 @@ def _run_check_with_browser(
     )
     page = context.new_page()
     page.on("response", handle_response)
+    page.on("requestfailed", handle_request_failed)
 
     try:
         nav_resp = page.goto(url, wait_until="domcontentloaded", timeout=timeout_sec * 1000)
@@ -269,11 +301,12 @@ def _run_check_with_browser(
         page.keyboard.press("Backspace")
         page.keyboard.type(password, delay=35)
 
-        # 4. Submit login and wait for /be/retaapp/login response + /homePage navigation
+        # 4. Submit login and wait for /be/retaapp/login + /be/retaapp/config + /homePage navigation
         login_state["received"] = False
         login_state["http_status"] = None
         login_state["body"] = None
         post_login_state["config_status"] = None
+        post_login_state["config_ok"] = False
         post_login_state["lookups_status"] = None
         post_login_state["errors"] = []
 
@@ -283,6 +316,9 @@ def _run_check_with_browser(
         while time.monotonic() < submit_deadline:
             if "/homePage" in page.url:
                 break
+            if post_login_state["errors"]:
+                page.wait_for_timeout(1000)
+                break
             if login_state["received"]:
                 body = login_state["body"] or {}
                 status_code = str(body.get("status_code", ""))
@@ -291,18 +327,41 @@ def _run_check_with_browser(
                     break
             page.wait_for_timeout(400)
 
+        # Wait up to 20s for /be/retaapp/config (attachment settings) & route transition to /homePage
         if login_state["received"] and str((login_state["body"] or {}).get("status_code", "")) == "0":
-            route_deadline = time.monotonic() + 8.0
+            route_deadline = time.monotonic() + 20.0
             while "/homePage" not in page.url and time.monotonic() < route_deadline:
-                page.wait_for_timeout(300)
+                if post_login_state["errors"]:
+                    page.wait_for_timeout(800)
+                    break
+                page.wait_for_timeout(350)
 
         # 5. Post-login core API verification (config & getlookups) once on /homePage
         if "/homePage" in page.url and str_to_bool(os.getenv("VERIFY_POST_LOGIN_APIS"), default=True):
-            post_deadline = time.monotonic() + 2.5
+            post_deadline = time.monotonic() + 3.0
             while time.monotonic() < post_deadline:
                 if post_login_state["config_status"] is not None and post_login_state["lookups_status"] is not None:
                     break
                 page.wait_for_timeout(250)
+
+        # 6. Enable Flutter semantics briefly to detect any visible error modal (e.g. "تعذر تحميل إعدادات المرفقات")
+        ui_error_text = ""
+        try:
+            page.locator("flt-semantics-placeholder").press("Enter", timeout=1500)
+            page.wait_for_timeout(400)
+            sem_text = page.locator("flt-semantics-host").inner_text(timeout=1500)
+            for err_phrase in (
+                "تعذر تحميل إعدادات المرفقات",
+                "يرجى إعادة محاولة تسجيل الدخول",
+                "تعذر تحميل",
+                "حدث خطأ",
+                "خدمة غير متاحة",
+            ):
+                if err_phrase in sem_text:
+                    ui_error_text = err_phrase
+                    break
+        except Exception:
+            pass
 
         duration = round(time.monotonic() - start_time, 2)
         final_url = page.url
@@ -316,8 +375,20 @@ def _run_check_with_browser(
             or body.get("raw")
         )
 
+        if ui_error_text:
+            post_login_state["errors"].append(f"UI Error Dialog: {ui_error_text}")
+        if (http_status == 200 and api_code == "0") and "/homePage" not in final_url and not post_login_state["errors"]:
+            post_login_state["errors"].append(
+                "لم ينتقل المتصفح إلى /homePage بعد قبول كلمة المرور (فشل تحميل إعدادات المرفقات أو البوابة)"
+            )
+
         post_errors = post_login_state["errors"]
-        is_logged_in = (("/homePage" in final_url) or (http_status == 200 and api_code == "0")) and not post_errors
+        # STRICT AND CHECK: Must BOTH receive login status_code=0 AND actually reach /homePage with zero UI/config errors!
+        is_logged_in = (
+            ("/homePage" in final_url)
+            and (http_status == 200 and api_code == "0")
+            and not post_errors
+        )
 
         if is_logged_in:
             if capture_success_screenshot:
