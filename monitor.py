@@ -629,7 +629,7 @@ def _run_check_with_browser(
                 )
                 try:
                     reg_page = reg_ctx.new_page()
-                    reg_boot = {"lookups_done": False, "last_csrf": ""}
+                    reg_boot = {"lookups_done": False, "last_csrf": "", "hdr_keys": []}
 
                     def _on_reg_resp(r_ev: Response) -> None:
                         if "/be/retaapp/" in r_ev.url:
@@ -637,6 +637,7 @@ def _run_check_with_browser(
                             if tk_h:
                                 reg_boot["last_csrf"] = tk_h
                             if "/be/retaapp/getlookups" in r_ev.url and r_ev.status == 200:
+                                reg_boot["hdr_keys"] = list(r_ev.request.headers.keys())
                                 reg_boot["lookups_done"] = True
 
                     reg_page.on("response", _on_reg_resp)
@@ -696,35 +697,51 @@ def _run_check_with_browser(
                                         xhr.send(body);
                                     });
 
-                                    const c1 = await xhrPost(
-                                        "/be/retaapp/getmobileconfp",
-                                        {
-                                            "content-type": "application/json",
-                                            "correlation_id": confCorrId,
-                                            "signature": emptySig,
-                                            "x-csrf-token": curCsrf
-                                        },
-                                        "{}",
-                                        20000
-                                    );
-                                    const nextCsrf = c1.csrf || curCsrf || "";
-                                    const r = await xhrPost(
-                                        "/be/retaapp/registration",
+                                    const baseOrigin = window.location.origin;
+                                    let r = await xhrPost(
+                                        baseOrigin + "/be/retaapp/registration",
                                         {
                                             "content-type": "application/json",
                                             "correlation_id": corrId,
                                             "signature": sig,
-                                            "x-csrf-token": nextCsrf
+                                            "x-csrf-token": curCsrf
                                         },
                                         bodyStr,
                                         45000
                                     );
+                                    let c1Pk = null;
+                                    if ((r.text || "").includes('"90"')) {
+                                        const c1 = await xhrPost(
+                                            baseOrigin + "/be/retaapp/getmobileconfp",
+                                            {
+                                                "content-type": "application/json",
+                                                "correlation_id": confCorrId,
+                                                "signature": emptySig,
+                                                "x-csrf-token": r.csrf || curCsrf
+                                            },
+                                            "{}",
+                                            20000
+                                        );
+                                        c1Pk = (c1.text || "").includes('"pk"');
+                                        const nextCsrf = c1.csrf || r.csrf || curCsrf || "";
+                                        r = await xhrPost(
+                                            baseOrigin + "/be/retaapp/registration",
+                                            {
+                                                "content-type": "application/json",
+                                                "correlation_id": corrId,
+                                                "signature": sig,
+                                                "x-csrf-token": nextCsrf
+                                            },
+                                            bodyStr,
+                                            45000
+                                        );
+                                    }
                                     return {
                                         ok_fetch: r.ok,
                                         status: r.status,
                                         text: r.text,
-                                        confHasPk: (c1.text || "").includes('"pk"'),
-                                        nextCsrf: r.csrf || nextCsrf
+                                        confHasPk: c1Pk,
+                                        nextCsrf: r.csrf || curCsrf
                                     };
                                 }""",
                                 {
@@ -2689,9 +2706,12 @@ def process_core_service_results(
                     state["incident_acked"] = False
                     state["incident_acked_by"] = ""
         else:
+            prev_err = str(st.get("error") or "")
             fails = int(st.get("consecutive_failures") or 0) + 1
             st["ok"] = False
             st["error"] = str(res.get("error") or "Service Error")
+            if prev_err != st["error"]:
+                any_transition = True
             st["consecutive_failures"] = fails
             logger.error("  🧩 الخدمة الفرعية [%s]: 🔴 عطل (#%d) — %s", meta["label"], fails, st["error"])
 
