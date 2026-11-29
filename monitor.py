@@ -367,138 +367,6 @@ def _run_check_with_browser(
         boot_done_t = time.monotonic()
         boot_sec = round(boot_done_t - start_time, 2)
 
-        # Safe Non-Creating Health Probe for /be/retaapp/registration (uses pre-registered phone so 0 accounts/OTPs are created)
-        reg_probe_result: Optional[dict[str, Any]] = None
-        reg_overhead_sec = 0.0
-        if check_core_services:
-            reg_t0 = time.monotonic()
-            csrf_hdr = str(conf_state.get("csrf_token") or "")
-            for reg_attempt in range(2):
-                att_t0 = time.monotonic()
-                corr_id = str(uuid.uuid1())
-                reg_payload = {
-                    "correlation_id": corr_id,
-                    "countrycode": "eg",
-                    "dialcode": "+20",
-                    "firstname": "فحص",
-                    "restname": "النظام الآلي",
-                    "nationality": "1",
-                    "nationalid": "29001010100000",
-                    "nationalidattachment": "",
-                    "passportno": "",
-                    "passportnoattachment": "",
-                    "mobile_no": username,
-                    "birthdate": "1990-01-01",
-                    "birthplace": "1",
-                    "otherbirthplace": "",
-                    "gender": "1",
-                    "email": "healthcheck@rta.gov.eg",
-                    "password": "",
-                    "confirmpassword": "",
-                }
-                reg_body_str = json.dumps(reg_payload, ensure_ascii=False)
-                reg_sig = hashlib.sha256(reg_body_str.encode("utf-8")).hexdigest()
-                try:
-                    raw_reg = page.evaluate(
-                        """async ({bodyStr, sig, corrId}) => {
-                            const ctrl = new AbortController();
-                            const timer = setTimeout(() => ctrl.abort(), 42000);
-                            const emptySig = "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a";
-                            const getFreshCsrf = async () => {
-                                const cId = (typeof crypto !== "undefined" && crypto.randomUUID) ? crypto.randomUUID() : (corrId + "-conf");
-                                const rc = await fetch("/be/retaapp/getmobileconfp", {
-                                    method: "POST",
-                                    headers: {
-                                        "content-type": "application/json",
-                                        "correlation_id": cId,
-                                        "signature": emptySig
-                                    },
-                                    body: "{}"
-                                });
-                                return rc.headers.get("x-csrf-token") || "";
-                            };
-                            const sendReg = async (tk) => {
-                                const headers = {
-                                    "content-type": "application/json",
-                                    "correlation_id": corrId,
-                                    "signature": sig
-                                };
-                                if (tk) headers["x-csrf-token"] = tk;
-                                const r = await fetch("/be/retaapp/registration", {
-                                    method: "POST",
-                                    headers,
-                                    body: bodyStr,
-                                    signal: ctrl.signal
-                                });
-                                const txt = await r.text();
-                                return {status: r.status, text: txt.slice(0, 600)};
-                            };
-                            try {
-                                // Always mint a brand-new x-csrf-token immediately before calling /registration
-                                let tk = await getFreshCsrf();
-                                let res = await sendReg(tk);
-                                if (res.status === 401 || res.status === 403 || res.text.includes('"90"')) {
-                                    tk = await getFreshCsrf();
-                                    res = await sendReg(tk);
-                                }
-                                return {ok_fetch: true, status: res.status, text: res.text};
-                            } catch (e) {
-                                return {ok_fetch: false, status: 0, text: String(e)};
-                            } finally {
-                                clearTimeout(timer);
-                            }
-                        }""",
-                        {"bodyStr": reg_body_str, "sig": reg_sig, "corrId": corr_id},
-                    )
-                except Exception as reg_exc:
-                    raw_reg = {"ok_fetch": False, "status": 0, "text": str(reg_exc)}
-
-                reg_lat = round(time.monotonic() - att_t0, 2)
-                r_stat = int(raw_reg.get("status") or 0)
-                r_txt = str(raw_reg.get("text") or "")
-
-                reg_err = ""
-                reg_preempted = False
-                if not raw_reg.get("ok_fetch") or r_stat == 0:
-                    reg_err = "Timeout (42s) waiting for /be/retaapp/registration"
-                elif r_stat >= 500 or r_stat == 404:
-                    reg_err = f"HTTP {r_stat}"
-                else:
-                    try:
-                        rj = json.loads(r_txt)
-                        r_code = str(rj.get("status_code", ""))
-                        r_msg = str(rj.get("status_message_ar") or rj.get("status_message_en") or rj.get("status_message") or "")
-                        if r_code == "90" or "انتهت صلاحية الجلسة" in r_msg:
-                            # Session/CSRF rotation artifact — never treat as a registration backend outage
-                            reg_preempted = True
-                        elif (
-                            r_code in ("9999", "-1", "500")
-                            or "خطأ عام" in r_msg
-                            or "general error" in r_msg.lower()
-                        ):
-                            reg_err = f"status_code={r_code} ({r_msg or 'General Error'})"
-                    except Exception:
-                        if r_stat >= 400:
-                            reg_err = f"HTTP {r_stat}"
-
-                if not reg_err:
-                    reg_probe_result = {
-                        "ok": True,
-                        "preempted": reg_preempted,
-                        "latency_sec": reg_lat,
-                        "error": "",
-                        "screenshot_path": None,
-                    }
-                    break
-
-                reg_probe_result = {"ok": False, "latency_sec": reg_lat, "error": reg_err, "screenshot_path": None}
-                if reg_attempt == 0 and reg_lat < 12.0:
-                    page.wait_for_timeout(1000)
-                else:
-                    break
-
-            reg_overhead_sec = time.monotonic() - reg_t0
-
         # 2. Click phone input on Flutter canvas until input#tel-national mounts in flt-text-editing-host
         phone_focused = False
         for _ in range(10):
@@ -619,7 +487,7 @@ def _run_check_with_browser(
             pass
 
         end_check_t = time.monotonic()
-        duration = round(max(0.1, end_check_t - start_time - reg_overhead_sec), 2)
+        duration = round(max(0.1, end_check_t - start_time), 2)
         login_resp_t = login_state["ts"] or end_check_t
         auth_sec = round(max(0.0, login_resp_t - submit_click_t), 2)
         config_sec = round(max(0.0, end_check_t - login_resp_t), 2)
@@ -745,7 +613,125 @@ def _run_check_with_browser(
             except Exception:
                 pass
 
-            if check_core_services and reg_probe_result is not None:
+            if check_core_services:
+                # 4. Isolated non-Flutter context for /be/retaapp/registration (zero Flutter CSRF race condition!)
+                reg_probe_result: dict[str, Any] = {"ok": False, "latency_sec": 0.0, "error": "Unknown error", "screenshot_path": None}
+                reg_ctx = browser.new_context(locale="ar-EG", timezone_id="Africa/Cairo")
+                try:
+                    reg_page = reg_ctx.new_page()
+                    # Block main.dart.js so Flutter never boots or rotates x-csrf-token concurrently
+                    reg_page.route("**/*main.dart.js*", lambda route: route.abort())
+                    reg_page.goto(f"{url.rstrip('/')}/registerationPage", wait_until="domcontentloaded", timeout=20000)
+
+                    for reg_attempt in range(2):
+                        att_t0 = time.monotonic()
+                        corr_id = str(uuid.uuid1())
+                        reg_payload = {
+                            "correlation_id": corr_id,
+                            "countrycode": "eg",
+                            "dialcode": "+20",
+                            "firstname": "فحص",
+                            "restname": "النظام الآلي",
+                            "nationality": "1",
+                            "nationalid": "29001010100000",
+                            "nationalidattachment": "",
+                            "passportno": "",
+                            "passportnoattachment": "",
+                            "mobile_no": username,
+                            "birthdate": "1990-01-01",
+                            "birthplace": "1",
+                            "otherbirthplace": "",
+                            "gender": "1",
+                            "email": "healthcheck@rta.gov.eg",
+                            "password": "",
+                            "confirmpassword": "",
+                        }
+                        reg_body_str = json.dumps(reg_payload, ensure_ascii=False)
+                        reg_sig = hashlib.sha256(reg_body_str.encode("utf-8")).hexdigest()
+                        try:
+                            raw_reg = reg_page.evaluate(
+                                """async ({bodyStr, sig, corrId}) => {
+                                    const ctrl = new AbortController();
+                                    const timer = setTimeout(() => ctrl.abort(), 45000);
+                                    const emptySig = "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a";
+                                    try {
+                                        const cId = (typeof crypto !== "undefined" && crypto.randomUUID) ? crypto.randomUUID() : (corrId + "-conf");
+                                        const rc = await fetch("/be/retaapp/getmobileconfp", {
+                                            method: "POST",
+                                            headers: {
+                                                "content-type": "application/json",
+                                                "correlation_id": cId,
+                                                "signature": emptySig
+                                            },
+                                            body: "{}"
+                                        });
+                                        const tk = rc.headers.get("x-csrf-token") || "";
+                                        const headers = {
+                                            "content-type": "application/json",
+                                            "correlation_id": corrId,
+                                            "signature": sig
+                                        };
+                                        if (tk) headers["x-csrf-token"] = tk;
+                                        const r = await fetch("/be/retaapp/registration", {
+                                            method: "POST",
+                                            headers,
+                                            body: bodyStr,
+                                            signal: ctrl.signal
+                                        });
+                                        const txt = await r.text();
+                                        return {ok_fetch: true, status: r.status, text: txt.slice(0, 600)};
+                                    } catch (e) {
+                                        return {ok_fetch: false, status: 0, text: String(e)};
+                                    } finally {
+                                        clearTimeout(timer);
+                                    }
+                                }""",
+                                {"bodyStr": reg_body_str, "sig": reg_sig, "corrId": corr_id},
+                            )
+                        except Exception as reg_exc:
+                            raw_reg = {"ok_fetch": False, "status": 0, "text": str(reg_exc)}
+
+                        reg_lat = round(time.monotonic() - att_t0, 2)
+                        r_stat = int(raw_reg.get("status") or 0)
+                        r_txt = str(raw_reg.get("text") or "")
+
+                        reg_err = ""
+                        if not raw_reg.get("ok_fetch") or r_stat == 0:
+                            reg_err = "Timeout (45s) waiting for /be/retaapp/registration"
+                        elif r_stat != 200:
+                            reg_err = f"HTTP {r_stat}"
+                        else:
+                            try:
+                                rj = json.loads(r_txt)
+                                r_code = str(rj.get("status_code", ""))
+                                r_msg = str(rj.get("status_message_ar") or rj.get("status_message_en") or rj.get("status_message") or "")
+                                if (
+                                    r_code in ("9999", "-1", "500", "90")
+                                    or "خطأ عام" in r_msg
+                                    or "general error" in r_msg.lower()
+                                    or "invalid signature" in r_msg.lower()
+                                ):
+                                    reg_err = f"status_code={r_code} ({r_msg or 'General Error'})"
+                            except Exception:
+                                reg_err = f"HTTP {r_stat} (Invalid JSON)"
+
+                        if not reg_err:
+                            reg_probe_result = {"ok": True, "latency_sec": reg_lat, "error": "", "screenshot_path": None}
+                            break
+
+                        reg_probe_result = {"ok": False, "latency_sec": reg_lat, "error": reg_err, "screenshot_path": None}
+                        if reg_attempt == 0 and reg_lat < 12.0:
+                            reg_page.wait_for_timeout(1000)
+                        else:
+                            break
+                except Exception as ctx_exc:
+                    reg_probe_result = {"ok": False, "latency_sec": 0.0, "error": f"Probe error: {ctx_exc}", "screenshot_path": None}
+                finally:
+                    try:
+                        reg_ctx.close()
+                    except Exception:
+                        pass
+
                 if not reg_probe_result.get("ok"):
                     try:
                         page.goto(f"{url.rstrip('/')}/registerationPage", wait_until="domcontentloaded", timeout=15000)
