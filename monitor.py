@@ -243,31 +243,31 @@ def _probe_registration_http(
         t0 = time.monotonic()
         sess = create_http_session()
         try:
-            if browser_cookies:
-                for ck in browser_cookies:
-                    if ck.get("name") and ck.get("value") is not None:
-                        sess.cookies.set(ck["name"], ck["value"], domain=ck.get("domain") or "", path=ck.get("path") or "/")
-            else:
-                sess.get(f"{base_url}/registerationPage", headers={"User-Agent": ua}, timeout=20)
+            nav_hdrs = {
+                "User-Agent": ua,
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                "Accept-Language": "ar-EG,ar;q=0.9,en-US;q=0.8,en;q=0.7",
+            }
+            sess.get(f"{base_url}/", headers=nav_hdrs, timeout=20)
+            sess.get(f"{base_url}/registerationPage", headers=nav_hdrs, timeout=20)
 
             conf_hdrs = {**common_hdrs, "correlation_id": str(uuid.uuid1()), "signature": empty_sig}
-            if fallback_csrf and attempt == 0:
-                conf_hdrs["x-csrf-token"] = fallback_csrf
             r_conf = sess.post(
                 f"{base_url}/be/retaapp/getmobileconfp",
                 headers=conf_hdrs,
                 data="{}",
                 timeout=20,
             )
-            csrf_tok = r_conf.headers.get("x-csrf-token", "") or fallback_csrf
+            csrf_tok = r_conf.headers.get("x-csrf-token", "")
             conf_json = r_conf.json() if r_conf.ok else {}
             pk_b64 = str(conf_json.get("pk") or "")
-            if not pk_b64 and fallback_pk:
-                pk_b64 = fallback_pk
             if not pk_b64:
                 if logger is not None:
                     logger.info("  🔎 [registration conf debug] status=%d resp=%s", r_conf.status_code, (r_conf.text or "")[:160])
-                raise RuntimeError(f"getmobileconfp HTTP {r_conf.status_code} missing pk")
+                if fallback_pk:
+                    pk_b64 = fallback_pk
+                else:
+                    raise RuntimeError(f"getmobileconfp HTTP {r_conf.status_code} missing pk")
             enc_pw = _encrypt_reta_password(pk_b64, "HealthCheck@2026")
 
             corr_id = str(uuid.uuid1())
