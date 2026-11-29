@@ -1,14 +1,14 @@
 {
-  "updated_at": "2026-11-29 11:05:10",
+  "updated_at": "2026-11-29 11:10:03",
   "last_ok": true,
   "uptime_pct": 100.0,
-  "total_checks": 185,
+  "total_checks": 189,
   "outages": 0,
-  "last_duration_sec": 24.77,
-  "last_boot_sec": 10.07,
-  "last_auth_sec": 7.47,
-  "last_config_sec": 5.71,
-  "avg_duration_sec": 24.31,
+  "last_duration_sec": 58.86,
+  "last_boot_sec": 45.6,
+  "last_auth_sec": 5.99,
+  "last_config_sec": 5.76,
+  "avg_duration_sec": 24.5,
   "max_duration_sec": 62.62,
   "ssl_days_left": 173,
   "ssl_expires_at": "2027-05-20",
@@ -19,57 +19,25 @@
       "label": "Tax Declarations (getuserdeclarations)",
       "endpoint": "/be/retaapp/getuserdeclarations",
       "ok": true,
-      "latency_sec": 5.88,
-      "last_checked": "2026-11-29 11:04:35"
+      "latency_sec": 4.58,
+      "last_checked": "2026-11-29 11:08:53"
     },
     "debts": {
       "label": "Debt Units Claims (getmydebtunitsclaims)",
       "endpoint": "/be/retaapp/getmydebtunitsclaims",
       "ok": true,
-      "latency_sec": 15.87,
-      "last_checked": "2026-11-29 11:04:35"
+      "latency_sec": 16.12,
+      "last_checked": "2026-11-29 11:08:53"
     },
     "claims": {
       "label": "User Claims & Payments (getclaimsuser)",
       "endpoint": "/be/retaapp/getclaimsuser",
       "ok": false,
-      "latency_sec": 12.09,
-      "last_checked": "2026-11-29 11:04:35"
+      "latency_sec": 11.91,
+      "last_checked": "2026-11-29 11:08:53"
     }
   },
   "latency_series": [
-    {
-      "t": "09:58:18",
-      "ok": true,
-      "total": 54.79,
-      "boot": 44.94,
-      "auth": 2.17,
-      "config": 4.35
-    },
-    {
-      "t": "09:58:39",
-      "ok": true,
-      "total": 17.49,
-      "boot": 9.38,
-      "auth": 2.3,
-      "config": 4.27
-    },
-    {
-      "t": "09:59:53",
-      "ok": true,
-      "total": 61.47,
-      "boot": 45.93,
-      "auth": 2.52,
-      "config": 9.68
-    },
-    {
-      "t": "10:01:09",
-      "ok": true,
-      "total": 17.02,
-      "boot": 8.99,
-      "auth": 1.83,
-      "config": 4.69
-    },
     {
       "t": "10:01:55",
       "ok": true,
@@ -757,6 +725,38 @@
       "boot": 10.07,
       "auth": 7.47,
       "config": 5.71
+    },
+    {
+      "t": "11:05:55",
+      "ok": true,
+      "total": 27.36,
+      "boot": 11.89,
+      "auth": 5.83,
+      "config": 6.32
+    },
+    {
+      "t": "11:07:38",
+      "ok": true,
+      "total": 22.91,
+      "boot": 9.93,
+      "auth": 5.8,
+      "config": 5.68
+    },
+    {
+      "t": "11:08:53",
+      "ok": true,
+      "total": 23.42,
+      "boot": 10.55,
+      "auth": 5.8,
+      "config": 5.52
+    },
+    {
+      "t": "11:10:03",
+      "ok": true,
+      "total": 58.86,
+      "boot": 45.6,
+      "auth": 5.99,
+      "config": 5.76
     }
   ],
   "incidents": [
@@ -765,7 +765,7 @@
       "ended_at": null,
       "duration_str": "Ongoing 🔴",
       "layer": "🧩 Partial: User Claims & Payments (getclaimsuser)",
-      "acked_by": ""
+      "acked_by": "Mohamed Salem (@Neqvix)"
     }
   ]
 }
