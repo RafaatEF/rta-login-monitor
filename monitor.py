@@ -345,6 +345,7 @@ def _run_check_with_browser(
         device_scale_factor=1,
         locale="ar-EG",
         timezone_id="Africa/Cairo",
+        user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
     )
     page = context.new_page()
     page.on("response", handle_response)
@@ -596,32 +597,9 @@ def _run_check_with_browser(
 
                 core_results["debts"] = _probe_service("debts", _trigger_debts, wait_limit=20.0)
 
-            if capture_success_screenshot:
-                ts_str = datetime.now().strftime("%Y%m%d_%H%M%S")
-                screenshot_path = SCREENSHOTS_DIR / f"live_{ts_str}.png"
-                try:
-                    page.wait_for_timeout(400)
-                    page.screenshot(path=str(screenshot_path), full_page=False)
-                    prune_old_screenshots()
-                except Exception:
-                    screenshot_path = None
-
-            # Clean Session Logout so 2,880 daily checks never accumulate stale active sessions on RETA backend
-            try:
-                logout_btn = page.get_by_role("button", name="تسجيل خروج")
-                if logout_btn.count() > 0:
-                    logout_btn.first.click(timeout=1500)
-                else:
-                    page.mouse.click(*SIDEBAR_LOGOUT_COORDS)
-                page.wait_for_timeout(350)
-            except Exception:
-                pass
-
-            if check_core_services:
-                # Wait for post-logout requests on warm page to settle so conf_state["latest_csrf"] is 100% current
-                page.wait_for_timeout(1500)
+                # 4. Probe /be/retaapp/registration BEFORE logout while session & x-csrf-token chain are 100% live!
+                page.wait_for_timeout(600)
                 reg_probe_result: dict[str, Any] = {"ok": False, "latency_sec": 0.0, "error": "Unknown error", "screenshot_path": None}
-
                 for reg_attempt in range(2):
                     att_t0 = time.monotonic()
                     conf_corr_id = str(uuid.uuid1())
@@ -698,6 +676,7 @@ def _run_check_with_browser(
                                     ok_fetch: r.ok,
                                     status: r.status,
                                     text: r.text,
+                                    confTextLen: (c1.text || "").length,
                                     nextCsrf: r.csrf || nextCsrf
                                 };
                             }""",
@@ -748,8 +727,31 @@ def _run_check_with_browser(
                     else:
                         break
 
+            if capture_success_screenshot:
+                ts_str = datetime.now().strftime("%Y%m%d_%H%M%S")
+                screenshot_path = SCREENSHOTS_DIR / f"live_{ts_str}.png"
+                try:
+                    page.wait_for_timeout(400)
+                    page.screenshot(path=str(screenshot_path), full_page=False)
+                    prune_old_screenshots()
+                except Exception:
+                    screenshot_path = None
+
+            # Clean Session Logout so 2,880 daily checks never accumulate stale active sessions on RETA backend
+            try:
+                logout_btn = page.get_by_role("button", name="تسجيل خروج")
+                if logout_btn.count() > 0:
+                    logout_btn.first.click(timeout=1500)
+                else:
+                    page.mouse.click(*SIDEBAR_LOGOUT_COORDS)
+                page.wait_for_timeout(350)
+            except Exception:
+                pass
+
+            if check_core_services:
                 if not reg_probe_result.get("ok"):
                     try:
+                        page.wait_for_timeout(800)
                         reg_btn_el = page.get_by_text("إنشاء حساب جديد")
                         if reg_btn_el.count() > 0:
                             reg_btn_el.first.click(timeout=2000)
