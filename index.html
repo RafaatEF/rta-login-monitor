@@ -214,6 +214,7 @@
           { name: "Tax Declarations", endpoint: "/getuserdeclarations", ok: svcs.declarations?.ok, lat: svcs.declarations?.latency_sec },
           { name: "Debt Units Claims", endpoint: "/getmydebtunitsclaims", ok: svcs.debts?.ok, lat: svcs.debts?.latency_sec },
           { name: "User Claims & Payments", endpoint: "/getclaimsuser", ok: svcs.claims?.ok, lat: svcs.claims?.latency_sec },
+          { name: "ID / Passport OCR Servers", endpoint: d.ocr_summary || "Linked OCR Gateways", ok: d.ocr_ok, lat: null },
         ];
         document.getElementById("servicesGrid").innerHTML = svcItems.map(it => {
           const icon = it.ok === true ? "🟢" : (it.ok === false ? "🔴" : "⏳");
