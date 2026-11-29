@@ -404,18 +404,47 @@ def _run_check_with_browser(
                             const ctrl = new AbortController();
                             const timer = setTimeout(() => ctrl.abort(), 20000);
                             try {
-                                const headers = {
-                                    "content-type": "application/json",
-                                    "correlation_id": corrId,
-                                    "signature": sig
+                                let token = csrf || "";
+                                if (!token) {
+                                    const rc = await fetch("/be/retaapp/getmobileconfp", {
+                                        method: "POST",
+                                        headers: {
+                                            "content-type": "application/json",
+                                            "correlation_id": corrId,
+                                            "signature": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+                                        },
+                                        body: "{}"
+                                    });
+                                    token = rc.headers.get("x-csrf-token") || "";
+                                }
+                                const sendReg = async (tk) => {
+                                    const headers = {
+                                        "content-type": "application/json",
+                                        "correlation_id": corrId,
+                                        "signature": sig
+                                    };
+                                    if (tk) headers["x-csrf-token"] = tk;
+                                    return await fetch("/be/retaapp/registration", {
+                                        method: "POST",
+                                        headers,
+                                        body: bodyStr,
+                                        signal: ctrl.signal
+                                    });
                                 };
-                                if (csrf) headers["x-csrf-token"] = csrf;
-                                const r = await fetch("/be/retaapp/registration", {
-                                    method: "POST",
-                                    headers,
-                                    body: bodyStr,
-                                    signal: ctrl.signal
-                                });
+                                let r = await sendReg(token);
+                                if (r.status === 401 || r.status === 403) {
+                                    const rc2 = await fetch("/be/retaapp/getmobileconfp", {
+                                        method: "POST",
+                                        headers: {
+                                            "content-type": "application/json",
+                                            "correlation_id": corrId,
+                                            "signature": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+                                        },
+                                        body: "{}"
+                                    });
+                                    const freshTk = rc2.headers.get("x-csrf-token") || token;
+                                    r = await sendReg(freshTk);
+                                }
                                 const txt = await r.text();
                                 return {ok_fetch: true, status: r.status, text: txt.slice(0, 600)};
                             } catch (e) {
@@ -424,7 +453,7 @@ def _run_check_with_browser(
                                 clearTimeout(timer);
                             }
                         }""",
-                        {"bodyStr": reg_body_str, "sig": reg_sig, "corrId": corr_id, "csrf": csrf_hdr},
+                        {"bodyStr": reg_body_str, "sig": reg_sig, "corrId": corr_id, "csrf": str(conf_state.get("csrf_token") or "")},
                     )
                 except Exception as reg_exc:
                     raw_reg = {"ok_fetch": False, "status": 0, "text": str(reg_exc)}
@@ -436,15 +465,15 @@ def _run_check_with_browser(
                 reg_err = ""
                 if not raw_reg.get("ok_fetch") or r_stat == 0:
                     reg_err = f"Timeout / Network Error ({r_txt[:100]})"
-                elif r_stat >= 500 or r_stat == 404:
-                    reg_err = f"HTTP {r_stat}"
+                elif r_stat != 200:
+                    reg_err = f"HTTP {r_stat} ({r_txt[:120]})"
                 else:
                     try:
                         rj = json.loads(r_txt)
                         r_code = str(rj.get("status_code", ""))
                         r_msg = str(rj.get("status_message_ar") or rj.get("status_message_en") or rj.get("status_message") or "")
                         if (
-                            r_code in ("9999", "-1", "500")
+                            r_code in ("9999", "-1", "500", "90")
                             or "خطأ عام" in r_msg
                             or "general error" in r_msg.lower()
                             or "invalid signature" in r_msg.lower()
