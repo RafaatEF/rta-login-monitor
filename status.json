@@ -1,15 +1,15 @@
 {
-  "updated_at": "2026-11-29 11:01:17",
+  "updated_at": "2026-11-29 11:05:10",
   "last_ok": true,
   "uptime_pct": 100.0,
-  "total_checks": 182,
+  "total_checks": 185,
   "outages": 0,
-  "last_duration_sec": 59.93,
-  "last_boot_sec": 45.92,
-  "last_auth_sec": 5.09,
-  "last_config_sec": 5.58,
-  "avg_duration_sec": 24.1,
-  "max_duration_sec": 61.47,
+  "last_duration_sec": 24.77,
+  "last_boot_sec": 10.07,
+  "last_auth_sec": 7.47,
+  "last_config_sec": 5.71,
+  "avg_duration_sec": 24.31,
+  "max_duration_sec": 62.62,
   "ssl_days_left": 173,
   "ssl_expires_at": "2027-05-20",
   "ocr_ok": true,
@@ -19,49 +19,25 @@
       "label": "Tax Declarations (getuserdeclarations)",
       "endpoint": "/be/retaapp/getuserdeclarations",
       "ok": true,
-      "latency_sec": 1.22,
-      "last_checked": "2026-11-29 10:59:44"
+      "latency_sec": 5.88,
+      "last_checked": "2026-11-29 11:04:35"
     },
     "debts": {
       "label": "Debt Units Claims (getmydebtunitsclaims)",
       "endpoint": "/be/retaapp/getmydebtunitsclaims",
       "ok": true,
-      "latency_sec": 3.23,
-      "last_checked": "2026-11-29 10:59:44"
+      "latency_sec": 15.87,
+      "last_checked": "2026-11-29 11:04:35"
     },
     "claims": {
       "label": "User Claims & Payments (getclaimsuser)",
       "endpoint": "/be/retaapp/getclaimsuser",
-      "ok": true,
-      "latency_sec": 8.1,
-      "last_checked": "2026-11-29 10:59:44"
+      "ok": false,
+      "latency_sec": 12.09,
+      "last_checked": "2026-11-29 11:04:35"
     }
   },
   "latency_series": [
-    {
-      "t": "09:55:02",
-      "ok": true,
-      "total": 16.59,
-      "boot": 8.97,
-      "auth": 1.99,
-      "config": 4.13
-    },
-    {
-      "t": "09:56:49",
-      "ok": true,
-      "total": 39.79,
-      "boot": 28.94,
-      "auth": 2.82,
-      "config": 4.67
-    },
-    {
-      "t": "09:57:12",
-      "ok": true,
-      "total": 19.23,
-      "boot": 8.96,
-      "auth": 2.38,
-      "config": 4.54
-    },
     {
       "t": "09:58:18",
       "ok": true,
@@ -757,7 +733,39 @@
       "boot": 45.92,
       "auth": 5.09,
       "config": 5.58
+    },
+    {
+      "t": "11:01:45",
+      "ok": true,
+      "total": 23.6,
+      "boot": 12.34,
+      "auth": 4.84,
+      "config": 4.98
+    },
+    {
+      "t": "11:02:54",
+      "ok": true,
+      "total": 62.62,
+      "boot": 45.54,
+      "auth": 7.07,
+      "config": 6.68
+    },
+    {
+      "t": "11:04:35",
+      "ok": true,
+      "total": 24.77,
+      "boot": 10.07,
+      "auth": 7.47,
+      "config": 5.71
     }
   ],
-  "incidents": []
+  "incidents": [
+    {
+      "started_at": "2026-11-29 11:04:35",
+      "ended_at": null,
+      "duration_str": "Ongoing 🔴",
+      "layer": "🧩 Partial: User Claims & Payments (getclaimsuser)",
+      "acked_by": ""
+    }
+  ]
 }
