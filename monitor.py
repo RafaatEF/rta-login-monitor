@@ -213,7 +213,14 @@ def _encrypt_reta_password(pk_b64: str, plaintext_pw: str) -> str:
     return base64.b64encode(pub_key.encrypt(plaintext_pw.encode("utf-8"), rsa_padding.PKCS1v15())).decode("ascii")
 
 
-def _probe_registration_http(url: str, username: str, logger: Optional[logging.Logger] = None) -> dict[str, Any]:
+def _probe_registration_http(
+    url: str,
+    username: str,
+    logger: Optional[logging.Logger] = None,
+    browser_cookies: Optional[list[dict[str, Any]]] = None,
+    fallback_pk: str = "",
+    fallback_csrf: str = "",
+) -> dict[str, Any]:
     """
     Pure-HTTP signed probe for /be/retaapp/registration (zero browser/Flutter CSRF race).
     Uses a pre-registered mobile_no so zero new accounts or OTP SMS are ever created.
@@ -222,9 +229,13 @@ def _probe_registration_http(url: str, username: str, logger: Optional[logging.L
     ua = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     common_hdrs = {
         "Content-Type": "application/json",
+        "Accept": "application/json, text/plain, */*",
         "User-Agent": ua,
         "Origin": base_url,
         "Referer": f"{base_url}/",
+        "sec-ch-ua": '"Chromium";v="131", "Not_A Brand";v="24"',
+        "sec-ch-ua-mobile": "?0",
+        "sec-ch-ua-platform": '"Linux"',
     }
     empty_sig = hashlib.sha256(b"{}").hexdigest()
 
@@ -232,16 +243,30 @@ def _probe_registration_http(url: str, username: str, logger: Optional[logging.L
         t0 = time.monotonic()
         sess = create_http_session()
         try:
-            sess.get(f"{base_url}/registerationPage", headers={"User-Agent": ua}, timeout=20)
+            if browser_cookies:
+                for ck in browser_cookies:
+                    if ck.get("name") and ck.get("value") is not None:
+                        sess.cookies.set(ck["name"], ck["value"], domain=ck.get("domain") or "", path=ck.get("path") or "/")
+            else:
+                sess.get(f"{base_url}/registerationPage", headers={"User-Agent": ua}, timeout=20)
+
+            conf_hdrs = {**common_hdrs, "correlation_id": str(uuid.uuid1()), "signature": empty_sig}
+            if fallback_csrf and attempt == 0:
+                conf_hdrs["x-csrf-token"] = fallback_csrf
             r_conf = sess.post(
                 f"{base_url}/be/retaapp/getmobileconfp",
-                headers={**common_hdrs, "correlation_id": str(uuid.uuid1()), "signature": empty_sig},
+                headers=conf_hdrs,
                 data="{}",
                 timeout=20,
             )
-            csrf_tok = r_conf.headers.get("x-csrf-token", "")
-            pk_b64 = (r_conf.json() if r_conf.ok else {}).get("pk", "")
+            csrf_tok = r_conf.headers.get("x-csrf-token", "") or fallback_csrf
+            conf_json = r_conf.json() if r_conf.ok else {}
+            pk_b64 = str(conf_json.get("pk") or "")
+            if not pk_b64 and fallback_pk:
+                pk_b64 = fallback_pk
             if not pk_b64:
+                if logger is not None:
+                    logger.info("  🔎 [registration conf debug] status=%d resp=%s", r_conf.status_code, (r_conf.text or "")[:160])
                 raise RuntimeError(f"getmobileconfp HTTP {r_conf.status_code} missing pk")
             enc_pw = _encrypt_reta_password(pk_b64, "HealthCheck@2026")
 
@@ -398,6 +423,8 @@ def _run_check_with_browser(
                     conf_state["ok"] = True
                     try:
                         mc_json = resp.json()
+                        if mc_json.get("pk"):
+                            conf_state["pk"] = str(mc_json["pk"])
                         discovered_ocr: list[str] = []
 
                         def _scan_ocr_keys(node: Any) -> None:
@@ -742,8 +769,15 @@ def _run_check_with_browser(
                 pass
 
             if check_core_services:
-                # 4. Pure-HTTP signed probe for /be/retaapp/registration (zero browser/Flutter CSRF race)
-                reg_probe_result = _probe_registration_http(url, username, logger=logger)
+                # 4. Pure-HTTP signed probe for /be/retaapp/registration (reusing live browser F5 cookies & pk fallback)
+                reg_probe_result = _probe_registration_http(
+                    url,
+                    username,
+                    logger=logger,
+                    browser_cookies=context.cookies(),
+                    fallback_pk=str(conf_state.get("pk") or ""),
+                    fallback_csrf=str(conf_state.get("latest_csrf") or conf_state.get("csrf_token") or ""),
+                )
                 if not reg_probe_result.get("ok"):
                     try:
                         reg_btn_el = page.get_by_text("إنشاء حساب جديد")
