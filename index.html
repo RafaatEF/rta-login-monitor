@@ -73,7 +73,17 @@
 
     <div id="heroBanner" class="banner up">
       <span id="bannerText">⏳ Connecting to 24/7 Cloud Telemetry...</span>
-      <span style="font-size:0.85rem;font-weight:400;opacity:0.9;">Target: services.rta.gov.eg (30s E2E Login + Config Check)</span>
+      <span style="font-size:0.85rem;font-weight:400;opacity:0.9;">Target: services.rta.gov.eg (30s Login + 3m Core Services)</span>
+    </div>
+
+    <div class="card" style="margin-bottom: 20px;">
+      <div class="section-title"><span>🧩 Core Citizen Portal Microservices Health</span></div>
+      <div class="grid" id="servicesGrid" style="margin-bottom:0;">
+        <div class="b-chip">🟢 Login & Attachment Config</div>
+        <div class="b-chip">⏳ Tax Declarations (getuserdeclarations)</div>
+        <div class="b-chip">⏳ Debt Units Claims (getmydebtunitsclaims)</div>
+        <div class="b-chip">⏳ User Claims & Payments (getclaimsuser)</div>
+      </div>
     </div>
 
     <div class="grid">
@@ -185,13 +195,42 @@
         document.getElementById("updatedAt").textContent = "Last synced: " + (d.updated_at || "—") + " Cairo (auto-refreshes 30s)";
         const banner = document.getElementById("heroBanner");
         const bText = document.getElementById("bannerText");
+        const svcs = d.services || {};
+        const anySvcDown = Object.values(svcs).some(s => s && s.ok === false);
+
         if (d.last_ok === false) {
           banner.className = "banner down";
-          bText.textContent = "🔴 Service Outage Detected — TaxOps Alerted";
+          bText.textContent = "🔴 Full Login / Portal Outage Detected — TaxOps Paged";
+        } else if (anySvcDown) {
+          banner.className = "banner down";
+          bText.textContent = "🟠 Partial Sub-Service Outage Detected — Login is Operational";
         } else {
           banner.className = "banner up";
-          bText.textContent = "🟢 All RETA Login & Attachment Config Services Operational";
+          bText.textContent = "🟢 All RETA Login & Core Tax Services Operational";
         }
+
+        const svcItems = [
+          { name: "Login & Attachment Config", endpoint: "/login + /config", ok: d.last_ok, lat: d.last_duration_sec },
+          { name: "Tax Declarations", endpoint: "/getuserdeclarations", ok: svcs.declarations?.ok, lat: svcs.declarations?.latency_sec },
+          { name: "Debt Units Claims", endpoint: "/getmydebtunitsclaims", ok: svcs.debts?.ok, lat: svcs.debts?.latency_sec },
+          { name: "User Claims & Payments", endpoint: "/getclaimsuser", ok: svcs.claims?.ok, lat: svcs.claims?.latency_sec },
+        ];
+        document.getElementById("servicesGrid").innerHTML = svcItems.map(it => {
+          const icon = it.ok === true ? "🟢" : (it.ok === false ? "🔴" : "⏳");
+          const statusWord = it.ok === true ? "Operational" : (it.ok === false ? "DOWN" : "Pending");
+          const col = it.ok === true ? "#34d399" : (it.ok === false ? "#f87171" : "#94a3b8");
+          const latStr = it.lat ? `${it.lat}s` : "—";
+          return `
+            <div style="background:#0f172a;border:1px solid #1f2937;border-radius:10px;padding:12px;">
+              <div style="font-weight:600;font-size:0.9rem;margin-bottom:4px;">${icon} ${it.name}</div>
+              <div style="font-size:0.76rem;color:#64748b;margin-bottom:6px;">${it.endpoint}</div>
+              <div style="display:flex;justify-content:space-between;font-size:0.82rem;">
+                <span style="color:${col};font-weight:600;">${statusWord}</span>
+                <span style="color:#cbd5e1;">${latStr}</span>
+              </div>
+            </div>
+          `;
+        }).join("");
         document.getElementById("uptimeVal").textContent = (d.uptime_pct ?? 100) + "%";
         document.getElementById("checksSub").textContent = (d.total_checks ?? 0) + " verified E2E checks";
         document.getElementById("lastSpeedVal").textContent = (d.last_duration_sec ?? 0) + "s";
