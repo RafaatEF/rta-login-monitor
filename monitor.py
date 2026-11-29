@@ -804,6 +804,21 @@ OUTAGE_INLINE_KEYBOARD: dict[str, Any] = {
 }
 
 
+def _prune_migrated_extra_group(
+    state: Optional[dict[str, Any]],
+    old_chat_id: str,
+    new_chat_id: str,
+) -> None:
+    if state is None:
+        return
+    configured = set(get_configured_chat_ids())
+    extras = [str(g) for g in (state.get("extra_group_ids") or []) if str(g) and str(g) != old_chat_id]
+    if new_chat_id and new_chat_id not in configured and new_chat_id not in extras:
+        extras.append(new_chat_id)
+    state["extra_group_ids"] = extras
+    save_state_obj(state)
+
+
 def send_telegram_to_chat(
     token: str,
     chat_id: str,
@@ -811,7 +826,15 @@ def send_telegram_to_chat(
     screenshot_path: Optional[Path],
     logger: logging.Logger,
     include_action_buttons: bool = False,
+    sent_chat_ids: Optional[set[str]] = None,
+    state: Optional[dict[str, Any]] = None,
 ) -> bool:
+    chat_id = str(chat_id).strip()
+    if not chat_id:
+        return False
+    if sent_chat_ids is not None and chat_id in sent_chat_ids:
+        return True
+
     try:
         if screenshot_path and screenshot_path.exists():
             data_payload: dict[str, Any] = {"chat_id": chat_id, "caption": message[:1024]}
@@ -827,8 +850,17 @@ def send_telegram_to_chat(
             p_json = photo_resp.json() if photo_resp.headers.get("content-type", "").startswith("application/json") else {}
             migrated_id = (p_json.get("parameters") or {}).get("migrate_to_chat_id")
             if migrated_id:
-                return send_telegram_to_chat(token, str(migrated_id), message, screenshot_path, logger, include_action_buttons)
+                mig_str = str(migrated_id)
+                _prune_migrated_extra_group(state, chat_id, mig_str)
+                if sent_chat_ids is not None and mig_str in sent_chat_ids:
+                    logger.info("تم تجاهل إرسال مكرر بعد ترقية الجروب (%s -> %s)", chat_id, mig_str)
+                    return True
+                return send_telegram_to_chat(
+                    token, mig_str, message, screenshot_path, logger, include_action_buttons, sent_chat_ids, state
+                )
             if photo_resp.status_code == 200 and p_json.get("ok"):
+                if sent_chat_ids is not None:
+                    sent_chat_ids.add(chat_id)
                 logger.info("تم إرسال إشعار Telegram مع لقطة الشاشة بنجاح إلى chat_id=%s", chat_id)
                 return True
             logger.warning("تعذر إرسال الصورة في Telegram، سيتم إرسال النص: %s", photo_resp.text)
@@ -849,8 +881,17 @@ def send_telegram_to_chat(
         r_json = resp.json() if resp.headers.get("content-type", "").startswith("application/json") else {}
         migrated_id = (r_json.get("parameters") or {}).get("migrate_to_chat_id")
         if migrated_id:
-            return send_telegram_to_chat(token, str(migrated_id), message, None, logger, include_action_buttons)
+            mig_str = str(migrated_id)
+            _prune_migrated_extra_group(state, chat_id, mig_str)
+            if sent_chat_ids is not None and mig_str in sent_chat_ids:
+                logger.info("تم تجاهل إرسال مكرر بعد ترقية الجروب (%s -> %s)", chat_id, mig_str)
+                return True
+            return send_telegram_to_chat(
+                token, mig_str, message, None, logger, include_action_buttons, sent_chat_ids, state
+            )
         if resp.status_code == 200 and r_json.get("ok"):
+            if sent_chat_ids is not None:
+                sent_chat_ids.add(chat_id)
             logger.info("تم إرسال إشعار Telegram بنجاح إلى chat_id=%s", chat_id)
             return True
         logger.error("فشل إرسال رسالة Telegram إلى %s: %s", chat_id, resp.text)
@@ -864,9 +905,11 @@ def send_telegram_alert(
     screenshot_path: Optional[Path],
     logger: logging.Logger,
     include_action_buttons: bool = False,
+    sent_chat_ids: Optional[set[str]] = None,
+    state: Optional[dict[str, Any]] = None,
 ) -> bool:
     token = (os.getenv("TELEGRAM_BOT_TOKEN") or "").strip()
-    chat_ids = get_configured_chat_ids()
+    chat_ids = list(dict.fromkeys(get_configured_chat_ids()))
 
     if token and not chat_ids:
         discovered = auto_discover_telegram_chat_id(logger, send_welcome=False)
@@ -877,9 +920,17 @@ def send_telegram_alert(
         logger.warning("بانتظار الضغط على Start في بوت تليجرام لالتقاط TELEGRAM_CHAT_ID تلقائياً.")
         return False
 
+    if sent_chat_ids is None:
+        sent_chat_ids = set()
+
     any_sent = False
     for chat_id in chat_ids:
-        any_sent = send_telegram_to_chat(token, chat_id, message, screenshot_path, logger, include_action_buttons) or any_sent
+        any_sent = (
+            send_telegram_to_chat(
+                token, chat_id, message, screenshot_path, logger, include_action_buttons, sent_chat_ids, state
+            )
+            or any_sent
+        )
     return any_sent
 
 
@@ -1196,6 +1247,8 @@ def dispatch_notifications(
     include_sms: bool = True,
     tg_call_targets: Optional[list[str]] = None,
     include_action_buttons: bool = False,
+    sent_chat_ids: Optional[set[str]] = None,
+    state: Optional[dict[str, Any]] = None,
 ) -> bool:
     load_dotenv(ENV_PATH, override=True)
     tg_enabled = str_to_bool(os.getenv("TELEGRAM_ENABLED"), default=True)
@@ -1205,7 +1258,12 @@ def dispatch_notifications(
 
     sent_any = False
     if tg_enabled:
-        sent_any = send_telegram_alert(message, screenshot_path, logger, include_action_buttons) or sent_any
+        sent_any = (
+            send_telegram_alert(
+                message, screenshot_path, logger, include_action_buttons, sent_chat_ids=sent_chat_ids, state=state
+            )
+            or sent_any
+        )
     if sms_enabled:
         sent_any = send_sms_alert(sms_message or message, logger) or sent_any
     if tg_call_enabled:
@@ -1683,8 +1741,9 @@ def maybe_send_daily_digest(state: dict[str, Any], logger: logging.Logger) -> No
         token = (os.getenv("TELEGRAM_BOT_TOKEN") or "").strip()
         targets = list(dict.fromkeys(get_configured_chat_ids() + [str(g) for g in state.get("extra_group_ids", [])]))
         if token and targets:
-            for cid in targets:
-                send_telegram_to_chat(token, cid, digest, None, logger)
+            sent_digest_ids: set[str] = set()
+            for cid in list(targets):
+                send_telegram_to_chat(token, cid, digest, None, logger, sent_chat_ids=sent_digest_ids, state=state)
         stats["last_report_date"] = today_str
         stats["window_checks"] = 0
         stats["window_ok"] = 0
@@ -2122,7 +2181,8 @@ def dispatch_all_targets(
     tg_call_targets: Optional[list[str]] = None,
     include_action_buttons: bool = False,
 ) -> bool:
-    """Send notifications to primary TELEGRAM_CHAT_ID + any /linkgroup groups + SMS."""
+    """Send notifications to primary TELEGRAM_CHAT_ID + any /linkgroup groups + SMS (strictly deduplicated)."""
+    sent_chat_ids: set[str] = set()
     sent = dispatch_notifications(
         message,
         screenshot_path=screenshot_path,
@@ -2131,14 +2191,28 @@ def dispatch_all_targets(
         include_sms=include_sms,
         tg_call_targets=tg_call_targets,
         include_action_buttons=include_action_buttons,
+        sent_chat_ids=sent_chat_ids,
+        state=state,
     )
     token = (os.getenv("TELEGRAM_BOT_TOKEN") or "").strip()
     if token and str_to_bool(os.getenv("TELEGRAM_ENABLED"), default=True):
         primary = set(get_configured_chat_ids())
-        for extra_cid in state.get("extra_group_ids", []):
+        for extra_cid in list(state.get("extra_group_ids", [])):
             cid_str = str(extra_cid)
-            if cid_str and cid_str not in primary:
-                sent = send_telegram_to_chat(token, cid_str, message, screenshot_path, logger, include_action_buttons) or sent
+            if cid_str and cid_str not in primary and cid_str not in sent_chat_ids:
+                sent = (
+                    send_telegram_to_chat(
+                        token,
+                        cid_str,
+                        message,
+                        screenshot_path,
+                        logger,
+                        include_action_buttons,
+                        sent_chat_ids=sent_chat_ids,
+                        state=state,
+                    )
+                    or sent
+                )
     return sent
 
 
@@ -2516,12 +2590,15 @@ def run_monitor_loop(
                                 include_sms=False,
                             )
 
-                    # Feature 2: Slow Login Early Warning (Telegram only) with step breakdown
+                    # Feature 2: Slow Login Early Warning (Telegram only) with step breakdown + 30m cooldown
+                    slow_cooldown = int((os.getenv("SLOW_ALERT_COOLDOWN_SECONDS") or "1800").strip() or "1800")
                     if result.duration_sec >= slow_threshold:
                         state["consecutive_slow"] = int(state.get("consecutive_slow", 0)) + 1
+                        since_last_slow = time.time() - float(state.get("last_slow_alert_ts") or 0.0)
                         if (
                             state["consecutive_slow"] >= slow_consecutive_limit
                             and not state.get("slow_alert_active")
+                            and since_last_slow >= slow_cooldown
                             and not is_alerts_muted(state)
                         ):
                             slow_msg = format_slow_warning(result, slow_threshold)
@@ -2534,6 +2611,7 @@ def run_monitor_loop(
                                 include_sms=False,
                             )
                             state["slow_alert_active"] = True
+                            state["last_slow_alert_ts"] = time.time()
                     else:
                         state["consecutive_slow"] = 0
                         state["slow_alert_active"] = False
@@ -2711,14 +2789,29 @@ def run_outage_simulation(logger: logging.Logger, state: Optional[dict[str, Any]
     cur_state = state if state is not None else load_state()
 
     # 1. Send Telegram message + screenshot + One-Tap Action Buttons to all configured chats & groups (NO SMS, NO Vonage Call)
-    tg_ok = send_telegram_alert(alert_msg, sim_res.screenshot_path, logger, include_action_buttons=True)
+    sim_sent_ids: set[str] = set()
+    tg_ok = send_telegram_alert(
+        alert_msg, sim_res.screenshot_path, logger, include_action_buttons=True, sent_chat_ids=sim_sent_ids, state=cur_state
+    )
     token = (os.getenv("TELEGRAM_BOT_TOKEN") or "").strip()
     if token:
         primary = set(get_configured_chat_ids())
-        for extra_cid in cur_state.get("extra_group_ids", []):
+        for extra_cid in list(cur_state.get("extra_group_ids", [])):
             cid_str = str(extra_cid)
-            if cid_str and cid_str not in primary:
-                tg_ok = send_telegram_to_chat(token, cid_str, alert_msg, sim_res.screenshot_path, logger, include_action_buttons=True) or tg_ok
+            if cid_str and cid_str not in primary and cid_str not in sim_sent_ids:
+                tg_ok = (
+                    send_telegram_to_chat(
+                        token,
+                        cid_str,
+                        alert_msg,
+                        sim_res.screenshot_path,
+                        logger,
+                        include_action_buttons=True,
+                        sent_chat_ids=sim_sent_ids,
+                        state=cur_state,
+                    )
+                    or tg_ok
+                )
 
     # 2. Trigger Telegram Voice Call ONLY (CallMeBot)
     tg_call_ok = send_telegram_voice_call(alert_msg, logger)
