@@ -346,7 +346,6 @@ def _run_check_with_browser(
         device_scale_factor=1,
         locale="ar-EG",
         timezone_id="Africa/Cairo",
-        user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
     )
     page = context.new_page()
     page.on("response", handle_response)
@@ -627,7 +626,6 @@ def _run_check_with_browser(
                     device_scale_factor=1,
                     locale="ar-EG",
                     timezone_id="Africa/Cairo",
-                    user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
                 )
                 try:
                     reg_page = reg_ctx.new_page()
