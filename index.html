@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TaxOps — RETA Portal 24/7 Live Status</title>
+  <style>
+    :root {
+      --bg: #0b1120;
+      --card: #111827;
+      --border: #1f2937;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --green: #10b981;
+      --amber: #f59e0b;
+      --red: #ef4444;
+      --blue: #3b82f6;
+      --purple: #a855f7;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 24px 16px 48px;
+      line-height: 1.5;
+    }
+    .container { max-width: 980px; margin: 0 auto; }
+    .header {
+      display: flex; justify-content: space-between; align-items: center;
+      flex-wrap: wrap; gap: 12px; margin-bottom: 20px;
+    }
+    .title { font-size: 1.35rem; font-weight: 700; display: flex; align-items: center; gap: 10px; }
+    .updated { font-size: 0.85rem; color: var(--muted); }
+    .banner {
+      border-radius: 14px; padding: 20px 24px; margin-bottom: 20px;
+      display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;
+      border: 1px solid var(--border); font-weight: 600; font-size: 1.15rem;
+    }
+    .banner.up { background: rgba(16, 185, 129, 0.12); border-color: rgba(16, 185, 129, 0.4); color: #34d399; }
+    .banner.down { background: rgba(239, 68, 68, 0.14); border-color: rgba(239, 68, 68, 0.45); color: #f87171; }
+    .grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 14px; margin-bottom: 20px;
+    }
+    .card {
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 14px; padding: 18px;
+    }
+    .card-label { font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); margin-bottom: 6px; }
+    .card-val { font-size: 1.7rem; font-weight: 700; }
+    .card-sub { font-size: 0.82rem; color: var(--muted); margin-top: 4px; }
+    .section-title { font-size: 1rem; font-weight: 600; margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center; }
+    .legend { display: flex; gap: 14px; font-size: 0.8rem; color: var(--muted); }
+    .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 5px; }
+    svg { width: 100%; height: 220px; display: block; overflow: visible; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+    th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 600; font-size: 0.78rem; text-transform: uppercase; }
+    .pill { padding: 3px 9px; border-radius: 999px; font-size: 0.78rem; font-weight: 600; }
+    .pill-ok { background: rgba(16,185,129,0.15); color: #34d399; }
+    .pill-ongoing { background: rgba(239,68,68,0.2); color: #f87171; }
+    .breakdown-bars { display: flex; gap: 8px; margin-top: 10px; font-size: 0.8rem; flex-wrap: wrap; }
+    .b-chip { background: #1e293b; padding: 4px 10px; border-radius: 8px; color: #e2e8f0; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <div class="title">🛡️ TaxOps — RETA Citizen Portal Live Monitor</div>
+      <div class="updated" id="updatedAt">Loading live telemetry...</div>
+    </div>
+
+    <div id="heroBanner" class="banner up">
+      <span id="bannerText">⏳ Connecting to 24/7 Cloud Telemetry...</span>
+      <span style="font-size:0.85rem;font-weight:400;opacity:0.9;">Target: services.rta.gov.eg (30s E2E Login + Config Check)</span>
+    </div>
+
+    <div class="grid">
+      <div class="card">
+        <div class="card-label">Rolling Uptime SLA</div>
+        <div class="card-val" id="uptimeVal">—</div>
+        <div class="card-sub" id="checksSub">— checks</div>
+      </div>
+      <div class="card">
+        <div class="card-label">Latest Login Latency</div>
+        <div class="card-val" id="lastSpeedVal">—</div>
+        <div class="card-sub" id="avgMaxSub">Avg — | Max —</div>
+        <div class="breakdown-bars" id="breakdownBox"></div>
+      </div>
+      <div class="card">
+        <div class="card-label">Recorded Outages</div>
+        <div class="card-val" id="outagesVal">0</div>
+        <div class="card-sub">Confirmed after 5s retry</div>
+      </div>
+      <div class="card">
+        <div class="card-label">SSL Certificate</div>
+        <div class="card-val" id="sslDaysVal">—</div>
+        <div class="card-sub" id="sslExpSub">Expires —</div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-bottom: 20px;">
+      <div class="section-title">
+        <span>📈 End-to-End Login & Config Response Time (Seconds)</span>
+        <div class="legend">
+          <span><i class="dot" style="background:var(--blue)"></i>Total E2E</span>
+          <span><i class="dot" style="background:var(--purple)"></i>Auth API</span>
+          <span><i class="dot" style="background:var(--amber)"></i>Config / Home</span>
+        </div>
+      </div>
+      <svg id="chartSvg" viewBox="0 0 900 220"></svg>
+    </div>
+
+    <div class="card">
+      <div class="section-title"><span>📜 Incident & Outage History</span></div>
+      <table>
+        <thead>
+          <tr>
+            <th>Started (Cairo)</th>
+            <th>Duration</th>
+            <th>Affected Layer</th>
+            <th>Acknowledged By</th>
+          </tr>
+        </thead>
+        <tbody id="incidentsBody">
+          <tr><td colspan="4" style="color:var(--muted);">No outages recorded — All systems healthy ✅</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <script>
+    function buildPath(pts, key, maxY, w, h, pad) {
+      if (!pts.length) return "";
+      return pts.map((p, i) => {
+        const x = pad + (pts.length === 1 ? (w - 2 * pad) / 2 : (i / (pts.length - 1)) * (w - 2 * pad));
+        const val = Math.min(maxY, Number(p[key] || 0));
+        const y = h - pad - (val / maxY) * (h - 2 * pad);
+        return `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`;
+      }).join(" ");
+    }
+
+    function renderChart(series) {
+      const svg = document.getElementById("chartSvg");
+      if (!series || !series.length) {
+        svg.innerHTML = `<text x="450" y="110" fill="#94a3b8" text-anchor="middle" font-size="14">Collecting initial 30s telemetry points...</text>`;
+        return;
+      }
+      const w = 900, h = 220, pad = 28;
+      const maxVal = Math.max(15, ...series.map(s => Number(s.total || 0))) * 1.15;
+      let grid = "";
+      for (let k = 0; k <= 4; k++) {
+        const y = pad + (k / 4) * (h - 2 * pad);
+        const label = ((1 - k / 4) * maxVal).toFixed(0) + "s";
+        grid += `<line x1="${pad}" y1="${y}" x2="${w - pad}" y2="${y}" stroke="#1f2937" stroke-dasharray="4 4"/>`;
+        grid += `<text x="2" y="${y + 4}" fill="#64748b" font-size="11">${label}</text>`;
+      }
+      const pTotal = buildPath(series, "total", maxVal, w, h, pad);
+      const pAuth = buildPath(series, "auth", maxVal, w, h, pad);
+      const pCfg = buildPath(series, "config", maxVal, w, h, pad);
+
+      let dots = "";
+      series.forEach((p, i) => {
+        const x = pad + (series.length === 1 ? (w - 2 * pad) / 2 : (i / (series.length - 1)) * (w - 2 * pad));
+        const y = h - pad - (Math.min(maxVal, Number(p.total || 0)) / maxVal) * (h - 2 * pad);
+        const col = p.ok ? "#3b82f6" : "#ef4444";
+        dots += `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${p.ok ? 3 : 5}" fill="${col}"><title>${p.t} — Total: ${p.total}s (Boot ${p.boot}s | Auth ${p.auth}s | Config ${p.config}s)</title></circle>`;
+      });
+
+      svg.innerHTML = `
+        ${grid}
+        <path d="${pCfg}" fill="none" stroke="#f59e0b" stroke-width="1.8" opacity="0.85"/>
+        <path d="${pAuth}" fill="none" stroke="#a855f7" stroke-width="1.8" opacity="0.85"/>
+        <path d="${pTotal}" fill="none" stroke="#3b82f6" stroke-width="2.6"/>
+        ${dots}
+      `;
+    }
+
+    async function refresh() {
+      try {
+        const res = await fetch("./status.json?t=" + Date.now());
+        if (!res.ok) return;
+        const d = await res.json();
+        document.getElementById("updatedAt").textContent = "Last synced: " + (d.updated_at || "—") + " Cairo (auto-refreshes 30s)";
+        const banner = document.getElementById("heroBanner");
+        const bText = document.getElementById("bannerText");
+        if (d.last_ok === false) {
+          banner.className = "banner down";
+          bText.textContent = "🔴 Service Outage Detected — TaxOps Alerted";
+        } else {
+          banner.className = "banner up";
+          bText.textContent = "🟢 All RETA Login & Attachment Config Services Operational";
+        }
+        document.getElementById("uptimeVal").textContent = (d.uptime_pct ?? 100) + "%";
+        document.getElementById("checksSub").textContent = (d.total_checks ?? 0) + " verified E2E checks";
+        document.getElementById("lastSpeedVal").textContent = (d.last_duration_sec ?? 0) + "s";
+        document.getElementById("avgMaxSub").textContent = `Avg ${d.avg_duration_sec ?? 0}s | Max ${d.max_duration_sec ?? 0}s`;
+        document.getElementById("breakdownBox").innerHTML = `
+          <span class="b-chip">🌐 Boot: ${d.last_boot_sec ?? 0}s</span>
+          <span class="b-chip">🔐 Auth: ${d.last_auth_sec ?? 0}s</span>
+          <span class="b-chip">📎 Config: ${d.last_config_sec ?? 0}s</span>
+        `;
+        document.getElementById("outagesVal").textContent = d.outages ?? 0;
+        document.getElementById("sslDaysVal").textContent = d.ssl_days_left != null ? (d.ssl_days_left + "d") : "—";
+        document.getElementById("sslExpSub").textContent = "Expires " + (d.ssl_expires_at || "—");
+
+        renderChart(d.latency_series || []);
+
+        const tbody = document.getElementById("incidentsBody");
+        const incs = (d.incidents || []).slice().reverse();
+        if (!incs.length) {
+          tbody.innerHTML = `<tr><td colspan="4" style="color:var(--muted);">Zero outages recorded — 100% Healthy ✅</td></tr>`;
+        } else {
+          tbody.innerHTML = incs.map(inc => `
+            <tr>
+              <td>${inc.started_at || "—"}</td>
+              <td><span class="pill ${inc.ended_at ? "pill-ok" : "pill-ongoing"}">${inc.duration_str || "Ongoing"}</span></td>
+              <td>${inc.layer || "Portal"}</td>
+              <td>${inc.acked_by || "—"}</td>
+            </tr>
+          `).join("");
+        }
+      } catch (e) {}
+    }
+    refresh();
+    setInterval(refresh, 30000);
+  </script>
+</body>
+</html>
