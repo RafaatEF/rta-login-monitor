@@ -34,6 +34,9 @@ from urllib.parse import quote_plus, urlparse
 import uuid
 
 import base64
+from cryptography import x509
+from cryptography.hazmat.primitives.asymmetric import padding as rsa_padding
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 import jwt
 
 from dotenv import load_dotenv, set_key
@@ -196,6 +199,126 @@ def launch_browser(pw: Playwright, headless: bool, logger: logging.Logger) -> Br
     raise RuntimeError(
         "لم يتم العثور على متصفح Chrome أو Edge أو Chromium. شغّل: python -m playwright install chromium"
     )
+
+
+_RETA_PK_AES_KEY = b"39eazozo-4m78-7b09-ku96-1f5loka5"
+
+
+def _encrypt_reta_password(pk_b64: str, plaintext_pw: str) -> str:
+    """Decrypt RETA X.509 certificate from getmobileconfp and RSA-PKCS1v15 encrypt password."""
+    raw_pk = base64.b64decode(pk_b64.strip())
+    pem_bytes = AESGCM(_RETA_PK_AES_KEY).decrypt(raw_pk[:12], raw_pk[12:], None)
+    der_cert = base64.b64decode(pem_bytes.decode("utf-8", errors="ignore").strip()[:1164])
+    pub_key = x509.load_der_x509_certificate(der_cert).public_key()
+    return base64.b64encode(pub_key.encrypt(plaintext_pw.encode("utf-8"), rsa_padding.PKCS1v15())).decode("ascii")
+
+
+def _probe_registration_http(url: str, username: str, logger: Optional[logging.Logger] = None) -> dict[str, Any]:
+    """
+    Pure-HTTP signed probe for /be/retaapp/registration (zero browser/Flutter CSRF race).
+    Uses a pre-registered mobile_no so zero new accounts or OTP SMS are ever created.
+    """
+    base_url = url.rstrip("/")
+    ua = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    common_hdrs = {
+        "Content-Type": "application/json",
+        "User-Agent": ua,
+        "Origin": base_url,
+        "Referer": f"{base_url}/",
+    }
+    empty_sig = hashlib.sha256(b"{}").hexdigest()
+
+    for attempt in range(2):
+        t0 = time.monotonic()
+        sess = create_http_session()
+        try:
+            sess.get(f"{base_url}/registerationPage", headers={"User-Agent": ua}, timeout=20)
+            r_conf = sess.post(
+                f"{base_url}/be/retaapp/getmobileconfp",
+                headers={**common_hdrs, "correlation_id": str(uuid.uuid1()), "signature": empty_sig},
+                data="{}",
+                timeout=20,
+            )
+            csrf_tok = r_conf.headers.get("x-csrf-token", "")
+            pk_b64 = (r_conf.json() if r_conf.ok else {}).get("pk", "")
+            if not pk_b64:
+                raise RuntimeError(f"getmobileconfp HTTP {r_conf.status_code} missing pk")
+            enc_pw = _encrypt_reta_password(pk_b64, "HealthCheck@2026")
+
+            corr_id = str(uuid.uuid1())
+            payload = {
+                "correlation_id": corr_id,
+                "countrycode": "eg",
+                "dialcode": "+20",
+                "firstname": "فحص",
+                "restname": "النظام الآلي",
+                "nationality": "1",
+                "nationalid": "29001010100000",
+                "nationalidattachment": "",
+                "passportno": "",
+                "passportnoattachment": "",
+                "mobile_no": username,
+                "birthdate": "1990-01-01",
+                "birthplace": "1",
+                "otherbirthplace": "",
+                "gender": "1",
+                "email": "healthcheck@rta.gov.eg",
+                "password": enc_pw,
+                "confirmpassword": enc_pw,
+            }
+            body_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            reg_hdrs = {
+                **common_hdrs,
+                "correlation_id": corr_id,
+                "signature": hashlib.sha256(body_bytes).hexdigest(),
+            }
+            if csrf_tok:
+                reg_hdrs["x-csrf-token"] = csrf_tok
+
+            r_reg = sess.post(f"{base_url}/be/retaapp/registration", headers=reg_hdrs, data=body_bytes, timeout=45)
+            lat = round(time.monotonic() - t0, 2)
+            r_txt = (r_reg.text or "")[:600]
+            if logger is not None:
+                logger.info("  🔎 [registration http] status=%d lat=%ss resp=%s", r_reg.status_code, lat, r_txt[:180])
+
+            err_msg = ""
+            if r_reg.status_code != 200:
+                err_msg = f"HTTP {r_reg.status_code}"
+            else:
+                try:
+                    rj = r_reg.json()
+                    r_code = str(rj.get("status_code", ""))
+                    r_msg = str(rj.get("status_message_ar") or rj.get("status_message_en") or rj.get("status_message") or "")
+                    if (
+                        r_code in ("9999", "-1", "500", "90")
+                        or r_code.upper().startswith("SYS_")
+                        or "خطأ عام" in r_msg
+                        or "خطأ فني" in r_msg
+                        or "general error" in r_msg.lower()
+                        or "technical error" in r_msg.lower()
+                    ):
+                        err_msg = f"status_code={r_code} ({r_msg or 'General Error'})"
+                except Exception:
+                    err_msg = f"HTTP {r_reg.status_code} (Invalid JSON)"
+
+            if not err_msg:
+                return {"ok": True, "latency_sec": lat, "error": "", "screenshot_path": None}
+            if attempt == 0 and lat < 12.0:
+                time.sleep(1.2)
+                continue
+            return {"ok": False, "latency_sec": lat, "error": err_msg, "screenshot_path": None}
+        except Exception as exc:
+            lat = round(time.monotonic() - t0, 2)
+            if attempt == 0 and lat < 12.0:
+                time.sleep(1.2)
+                continue
+            return {"ok": False, "latency_sec": lat, "error": f"Probe error: {exc}", "screenshot_path": None}
+        finally:
+            try:
+                sess.close()
+            except Exception:
+                pass
+    return {"ok": False, "latency_sec": 0.0, "error": "Unknown error", "screenshot_path": None}
 
 
 def _run_check_with_browser(
@@ -619,212 +742,32 @@ def _run_check_with_browser(
                 pass
 
             if check_core_services:
-                # 4. Unauthenticated isolated context on /registerationPage waiting up to 45s for full Flutter boot + lookups CSRF
-                reg_probe_result: dict[str, Any] = {"ok": False, "latency_sec": 0.0, "error": "Unknown error", "screenshot_path": None}
-                reg_ctx = browser.new_context(
-                    viewport={"width": VIEWPORT_WIDTH, "height": VIEWPORT_HEIGHT},
-                    device_scale_factor=1,
-                    locale="ar-EG",
-                    timezone_id="Africa/Cairo",
-                )
-                try:
-                    reg_page = reg_ctx.new_page()
-                    reg_boot = {"lookups_done": False, "last_csrf": "", "hdr_keys": []}
-
-                    def _on_reg_resp(r_ev: Response) -> None:
-                        if "/be/retaapp/" in r_ev.url:
-                            tk_h = r_ev.headers.get("x-csrf-token", "")
-                            if tk_h:
-                                reg_boot["last_csrf"] = tk_h
-                            if "/be/retaapp/getlookups" in r_ev.url and r_ev.status == 200:
-                                reg_boot["hdr_keys"] = list(r_ev.request.headers.keys())
-                                reg_boot["lookups_done"] = True
-
-                    reg_page.on("response", _on_reg_resp)
-                    reg_page.goto(f"{url.rstrip('/')}/registerationPage", wait_until="domcontentloaded", timeout=45000)
-                    for _ in range(130):
-                        if reg_boot["lookups_done"] and reg_boot["last_csrf"]:
-                            break
-                        reg_page.wait_for_timeout(350)
-                    reg_page.wait_for_timeout(500)
-
-                    for reg_attempt in range(2):
-                        att_t0 = time.monotonic()
-                        conf_corr_id = str(uuid.uuid1())
-                        corr_id = str(uuid.uuid1())
-                        cur_csrf = str(reg_boot["last_csrf"] or "")
-                        reg_payload = {
-                            "correlation_id": corr_id,
-                            "countrycode": "eg",
-                            "dialcode": "+20",
-                            "firstname": "فحص",
-                            "restname": "النظام الآلي",
-                            "nationality": "1",
-                            "nationalid": "29001010100000",
-                            "nationalidattachment": "",
-                            "passportno": "",
-                            "passportnoattachment": "",
-                            "mobile_no": username,
-                            "birthdate": "1990-01-01",
-                            "birthplace": "1",
-                            "otherbirthplace": "",
-                            "gender": "1",
-                            "email": "healthcheck@rta.gov.eg",
-                            "password": "",
-                            "confirmpassword": "",
-                        }
-                        reg_body_str = json.dumps(reg_payload, ensure_ascii=False)
-                        reg_sig = hashlib.sha256(reg_body_str.encode("utf-8")).hexdigest()
-                        try:
-                            raw_reg = reg_page.evaluate(
-                                """async ({confCorrId, corrId, curCsrf, bodyStr, sig}) => {
-                                    const emptySig = "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a";
-                                    const xhrPost = (path, headers, body, timeoutMs) => new Promise((resolve) => {
-                                        const xhr = new XMLHttpRequest();
-                                        xhr.open("POST", path, true);
-                                        xhr.timeout = timeoutMs;
-                                        Object.entries(headers).forEach(([k, v]) => {
-                                            if (v) xhr.setRequestHeader(k, v);
-                                        });
-                                        xhr.onload = () => resolve({
-                                            ok: true,
-                                            status: xhr.status,
-                                            text: (xhr.responseText || "").slice(0, 600),
-                                            csrf: xhr.getResponseHeader("x-csrf-token") || ""
-                                        });
-                                        xhr.onerror = () => resolve({ok: false, status: 0, text: "XHR Network Error", csrf: ""});
-                                        xhr.ontimeout = () => resolve({ok: false, status: 0, text: "XHR Timeout", csrf: ""});
-                                        xhr.send(body);
-                                    });
-
-                                    const baseOrigin = window.location.origin;
-                                    let r = await xhrPost(
-                                        baseOrigin + "/be/retaapp/registration",
-                                        {
-                                            "content-type": "application/json",
-                                            "correlation_id": corrId,
-                                            "signature": sig,
-                                            "x-csrf-token": curCsrf
-                                        },
-                                        bodyStr,
-                                        45000
-                                    );
-                                    let c1Pk = null;
-                                    if ((r.text || "").includes('"90"')) {
-                                        const c1 = await xhrPost(
-                                            baseOrigin + "/be/retaapp/getmobileconfp",
-                                            {
-                                                "content-type": "application/json",
-                                                "correlation_id": confCorrId,
-                                                "signature": emptySig,
-                                                "x-csrf-token": r.csrf || curCsrf
-                                            },
-                                            "{}",
-                                            20000
-                                        );
-                                        c1Pk = (c1.text || "").includes('"pk"');
-                                        const nextCsrf = c1.csrf || r.csrf || curCsrf || "";
-                                        r = await xhrPost(
-                                            baseOrigin + "/be/retaapp/registration",
-                                            {
-                                                "content-type": "application/json",
-                                                "correlation_id": corrId,
-                                                "signature": sig,
-                                                "x-csrf-token": nextCsrf
-                                            },
-                                            bodyStr,
-                                            45000
-                                        );
-                                    }
-                                    return {
-                                        ok_fetch: r.ok,
-                                        status: r.status,
-                                        text: r.text,
-                                        confHasPk: c1Pk,
-                                        nextCsrf: r.csrf || curCsrf
-                                    };
-                                }""",
-                                {
-                                    "confCorrId": conf_corr_id,
-                                    "corrId": corr_id,
-                                    "curCsrf": cur_csrf,
-                                    "bodyStr": reg_body_str,
-                                    "sig": reg_sig,
-                                },
-                            )
-                            if raw_reg.get("nextCsrf"):
-                                reg_boot["last_csrf"] = str(raw_reg["nextCsrf"])
-                        except Exception as reg_exc:
-                            raw_reg = {"ok_fetch": False, "status": 0, "text": str(reg_exc)}
-
-                        reg_lat = round(time.monotonic() - att_t0, 2)
-                        r_stat = int(raw_reg.get("status") or 0)
-                        r_txt = str(raw_reg.get("text") or "")
-                        if logger is not None:
-                            logger.info(
-                                "  🔎 [registration debug] lookups=%s csrf_len=%d conf_pk=%s status=%d lat=%ss resp=%s",
-                                reg_boot["lookups_done"],
-                                len(cur_csrf),
-                                raw_reg.get("confHasPk"),
-                                r_stat,
-                                reg_lat,
-                                r_txt[:140],
-                            )
-
-                        reg_err = ""
-                        if not raw_reg.get("ok_fetch") or r_stat == 0:
-                            reg_err = "Timeout (45s) waiting for /be/retaapp/registration"
-                        elif r_stat != 200:
-                            reg_err = f"HTTP {r_stat}"
-                        else:
-                            try:
-                                rj = json.loads(r_txt)
-                                r_code = str(rj.get("status_code", ""))
-                                r_msg = str(rj.get("status_message_ar") or rj.get("status_message_en") or rj.get("status_message") or "")
-                                if (
-                                    r_code in ("9999", "-1", "500", "90")
-                                    or "خطأ عام" in r_msg
-                                    or "general error" in r_msg.lower()
-                                    or "invalid signature" in r_msg.lower()
-                                ):
-                                    reg_err = f"status_code={r_code} ({r_msg or 'General Error'})"
-                            except Exception:
-                                reg_err = f"HTTP {r_stat} (Invalid JSON)"
-
-                        if not reg_err:
-                            reg_probe_result = {"ok": True, "latency_sec": reg_lat, "error": "", "screenshot_path": None}
-                            break
-
-                        reg_probe_result = {"ok": False, "latency_sec": reg_lat, "error": reg_err, "screenshot_path": None}
-                        if reg_attempt == 0 and reg_lat < 12.0:
-                            reg_page.wait_for_timeout(1200)
-                        else:
-                            break
-
-                    if not reg_probe_result.get("ok"):
-                        try:
-                            err_banner_txt = str(reg_probe_result.get("error") or "Registration Error")
-                            reg_page.evaluate(
-                                """(errTxt) => {
-                                    const box = document.createElement('div');
-                                    box.style.cssText = 'position:fixed;bottom:24px;left:50%;transform:translateX(-50%);z-index:999999;background:rgba(127,29,29,0.95);color:#fff;border:2px solid #ef4444;border-radius:12px;padding:14px 22px;font-family:sans-serif;font-size:15px;font-weight:700;box-shadow:0 8px 24px rgba(0,0,0,0.45);direction:ltr;text-align:center;';
-                                    box.textContent = '🔴 POST /be/retaapp/registration — ' + errTxt;
-                                    document.body.appendChild(box);
-                                }""",
-                                err_banner_txt,
-                            )
-                            ts_reg = datetime.now().strftime("%Y%m%d_%H%M%S")
-                            reg_shot = SCREENSHOTS_DIR / f"svc_registration_fail_{ts_reg}.png"
-                            reg_page.screenshot(path=str(reg_shot), full_page=False)
-                            prune_old_screenshots()
-                            reg_probe_result["screenshot_path"] = reg_shot
-                        except Exception:
-                            pass
-                except Exception as ctx_exc:
-                    reg_probe_result = {"ok": False, "latency_sec": 0.0, "error": f"Probe error: {ctx_exc}", "screenshot_path": None}
-                finally:
+                # 4. Pure-HTTP signed probe for /be/retaapp/registration (zero browser/Flutter CSRF race)
+                reg_probe_result = _probe_registration_http(url, username, logger=logger)
+                if not reg_probe_result.get("ok"):
                     try:
-                        reg_ctx.close()
+                        reg_btn_el = page.get_by_text("إنشاء حساب جديد")
+                        if reg_btn_el.count() > 0:
+                            reg_btn_el.first.click(timeout=2000)
+                            page.wait_for_timeout(1500)
+                        else:
+                            page.goto(f"{url.rstrip('/')}/registerationPage", wait_until="domcontentloaded", timeout=15000)
+                            page.wait_for_timeout(2500)
+                        err_banner_txt = str(reg_probe_result.get("error") or "Registration Error")
+                        page.evaluate(
+                            """(errTxt) => {
+                                const box = document.createElement('div');
+                                box.style.cssText = 'position:fixed;bottom:24px;left:50%;transform:translateX(-50%);z-index:999999;background:rgba(127,29,29,0.95);color:#fff;border:2px solid #ef4444;border-radius:12px;padding:14px 22px;font-family:sans-serif;font-size:15px;font-weight:700;box-shadow:0 8px 24px rgba(0,0,0,0.45);direction:ltr;text-align:center;';
+                                box.textContent = '🔴 POST /be/retaapp/registration — ' + errTxt;
+                                document.body.appendChild(box);
+                            }""",
+                            err_banner_txt,
+                        )
+                        ts_reg = datetime.now().strftime("%Y%m%d_%H%M%S")
+                        reg_shot = SCREENSHOTS_DIR / f"svc_registration_fail_{ts_reg}.png"
+                        page.screenshot(path=str(reg_shot), full_page=False)
+                        prune_old_screenshots()
+                        reg_probe_result["screenshot_path"] = reg_shot
                     except Exception:
                         pass
 
