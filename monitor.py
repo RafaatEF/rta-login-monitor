@@ -95,6 +95,9 @@ class CheckResult:
     screenshot_path: Optional[Path] = None
     post_login_apis_ok: bool = True
     failure_layer: str = ""
+    boot_sec: float = 0.0
+    auth_sec: float = 0.0
+    config_sec: float = 0.0
 
 
 def setup_logging() -> logging.Logger:
@@ -168,7 +171,7 @@ def _run_check_with_browser(
     capture_success_screenshot: bool = False,
 ) -> CheckResult:
     conf_state: dict[str, Any] = {"ok": False, "status": None}
-    login_state: dict[str, Any] = {"received": False, "http_status": None, "body": None}
+    login_state: dict[str, Any] = {"received": False, "http_status": None, "body": None, "ts": None}
     post_login_state: dict[str, Any] = {
         "config_status": None,
         "config_ok": False,
@@ -199,6 +202,7 @@ def _run_check_with_browser(
             elif "/be/retaapp/login" in resp_url:
                 login_state["received"] = True
                 login_state["http_status"] = resp.status
+                login_state["ts"] = time.monotonic()
                 try:
                     login_state["body"] = resp.json()
                 except Exception:
@@ -263,6 +267,9 @@ def _run_check_with_browser(
         if conf_state["status"] is not None and conf_state["status"] != 200:
             raise RuntimeError(f"فشل تحميل إعدادات التشفير الأولية (getmobileconfp HTTP {conf_state['status']})")
 
+        boot_done_t = time.monotonic()
+        boot_sec = round(boot_done_t - start_time, 2)
+
         # 2. Click phone input on Flutter canvas until input#tel-national mounts in flt-text-editing-host
         phone_focused = False
         for _ in range(10):
@@ -305,11 +312,13 @@ def _run_check_with_browser(
         login_state["received"] = False
         login_state["http_status"] = None
         login_state["body"] = None
+        login_state["ts"] = None
         post_login_state["config_status"] = None
         post_login_state["config_ok"] = False
         post_login_state["lookups_status"] = None
         post_login_state["errors"] = []
 
+        submit_click_t = time.monotonic()
         page.mouse.click(*LOGIN_BUTTON_COORDS)
 
         submit_deadline = time.monotonic() + timeout_sec
@@ -363,7 +372,12 @@ def _run_check_with_browser(
         except Exception:
             pass
 
-        duration = round(time.monotonic() - start_time, 2)
+        end_check_t = time.monotonic()
+        duration = round(end_check_t - start_time, 2)
+        login_resp_t = login_state["ts"] or end_check_t
+        auth_sec = round(max(0.0, login_resp_t - submit_click_t), 2)
+        config_sec = round(max(0.0, end_check_t - login_resp_t), 2)
+
         final_url = page.url
         http_status = login_state["http_status"]
         body = login_state["body"] if isinstance(login_state["body"], dict) else {}
@@ -395,11 +409,20 @@ def _run_check_with_browser(
                 ts_str = datetime.now().strftime("%Y%m%d_%H%M%S")
                 screenshot_path = SCREENSHOTS_DIR / f"live_{ts_str}.png"
                 try:
-                    page.wait_for_timeout(600)
+                    page.wait_for_timeout(400)
                     page.screenshot(path=str(screenshot_path), full_page=False)
                     prune_old_screenshots()
                 except Exception:
                     screenshot_path = None
+
+            # Clean Session Logout so 2,880 daily checks never accumulate stale active sessions on RETA backend
+            try:
+                logout_btn = page.get_by_role("button", name="تسجيل خروج")
+                if logout_btn.count() > 0:
+                    logout_btn.first.click(timeout=1500)
+                    page.wait_for_timeout(350)
+            except Exception:
+                pass
 
             return CheckResult(
                 success=True,
@@ -411,6 +434,9 @@ def _run_check_with_browser(
                 http_status=http_status,
                 screenshot_path=screenshot_path,
                 post_login_apis_ok=True,
+                boot_sec=boot_sec,
+                auth_sec=auth_sec,
+                config_sec=config_sec,
             )
 
         # Capture failure screenshot before closing context
@@ -446,6 +472,9 @@ def _run_check_with_browser(
             screenshot_path=screenshot_path,
             post_login_apis_ok=not bool(post_errors),
             failure_layer=fail_layer,
+            boot_sec=boot_sec,
+            auth_sec=auth_sec,
+            config_sec=config_sec,
         )
 
     except Exception as inner_exc:
@@ -817,13 +846,21 @@ def send_sms_alert(message: str, logger: logging.Logger) -> bool:
         return False
 
 
-def send_telegram_voice_call(message: str, logger: logging.Logger) -> bool:
+def send_telegram_voice_call(
+    message: str,
+    logger: logging.Logger,
+    target_override: Optional[list[str]] = None,
+) -> bool:
     """Ring Telegram app with an incoming voice call via CallMeBot (100% Free Unlimited)."""
-    users_raw = (os.getenv("CALLMEBOT_TELEGRAM_USERS") or "").strip()
-    if not users_raw:
+    if target_override:
+        users = list(dict.fromkeys(u.strip() for u in target_override if u.strip()))
+    else:
+        users_raw = (os.getenv("CALLMEBOT_TELEGRAM_USERS") or "").strip()
+        if not users_raw:
+            return False
+        users = list(dict.fromkeys(u.strip() for u in users_raw.split(",") if u.strip()))
+    if not users:
         return False
-
-    users = list(dict.fromkeys(u.strip() for u in users_raw.split(",") if u.strip()))
     voice_lang = (os.getenv("CALLMEBOT_VOICE_LANG") or "en-US-Standard-C").strip() or "en-US-Standard-C"
 
     def _dial_one(user: str) -> bool:
@@ -948,6 +985,7 @@ def dispatch_notifications(
     logger: logging.Logger,
     sms_message: Optional[str] = None,
     include_sms: bool = True,
+    tg_call_targets: Optional[list[str]] = None,
 ) -> bool:
     load_dotenv(ENV_PATH, override=True)
     tg_enabled = str_to_bool(os.getenv("TELEGRAM_ENABLED"), default=True)
@@ -961,7 +999,7 @@ def dispatch_notifications(
     if sms_enabled:
         sent_any = send_sms_alert(sms_message or message, logger) or sent_any
     if tg_call_enabled:
-        sent_any = send_telegram_voice_call(sms_message or message, logger) or sent_any
+        sent_any = send_telegram_voice_call(sms_message or message, logger, target_override=tg_call_targets) or sent_any
     if phone_call_enabled:
         sent_any = send_phone_voice_call(sms_message or message, logger) or sent_any
 
@@ -1061,11 +1099,14 @@ def format_recovery_alert(res: CheckResult, previous_failures: int, downtime_sec
     return headline
 
 
-def format_slow_warning(duration_sec: float, threshold_sec: float) -> str:
+def format_slow_warning(res: CheckResult, threshold_sec: float) -> str:
     custom = (os.getenv("SLOW_WARNING_MESSAGE") or "").strip()
     if custom:
         return custom
-    return f"Dear TaxOps Team, Warning: RETA Login is Slow ({duration_sec}s > {int(threshold_sec)}s)"
+    return (
+        f"Dear TaxOps Team, Warning: RETA Login is Slow ({res.duration_sec}s > {int(threshold_sec)}s)\n"
+        f"⏱️ Breakdown: 🌐 Boot {res.boot_sec}s | 🔐 Auth {res.auth_sec}s | 📎 Config/Home {res.config_sec}s"
+    )
 
 
 def default_stats() -> dict[str, Any]:
@@ -1076,12 +1117,16 @@ def default_stats() -> dict[str, Any]:
         "window_duration_sum": 0.0,
         "window_max_sec": 0.0,
         "last_duration_sec": 0.0,
+        "last_boot_sec": 0.0,
+        "last_auth_sec": 0.0,
+        "last_config_sec": 0.0,
         "last_report_date": "",
         "ssl_days_left": None,
         "ssl_expires_at": "",
         "ssl_issuer": "",
         "last_ssl_check_date": "",
         "last_ssl_alert_date": "",
+        "last_pages_sync_ts": 0.0,
     }
 
 
@@ -1095,11 +1140,14 @@ def load_state() -> dict[str, Any]:
         "outage_started_ts": None,
         "last_escalation_call_ts": 0.0,
         "mute_until_ts": 0.0,
+        "primary_oncall": "all",
         "last_ok": None,
         "last_reason": "",
         "updated_at": "",
         "last_telegram_update_id": None,
         "extra_group_ids": [],
+        "incidents": [],
+        "latency_series": [],
         "stats": default_stats(),
     }
     try:
@@ -1112,6 +1160,87 @@ def load_state() -> dict[str, Any]:
     except Exception:
         pass
     return base
+
+
+def get_dashboard_url() -> str:
+    repo = (os.getenv("GITHUB_REPOSITORY") or "RafaatEF/rta-login-monitor").strip()
+    if "/" in repo:
+        owner, name = repo.split("/", 1)
+        return f"https://{owner.lower()}.github.io/{name}/"
+    return "https://rafaatef.github.io/rta-login-monitor/"
+
+
+def publish_status_to_gh_pages(state: dict[str, Any], logger: logging.Logger, force: bool = False) -> None:
+    """Publish sanitized public metrics JSON to gh-pages branch for the live Web Status Dashboard."""
+    gh_pat = (os.getenv("GH_PAT") or "").strip()
+    repo = (os.getenv("GITHUB_REPOSITORY") or "").strip()
+    if not (gh_pat and repo):
+        return
+
+    stats = state.setdefault("stats", default_stats())
+    now_ts = time.time()
+    if not force and (now_ts - float(stats.get("last_pages_sync_ts") or 0.0)) < 290:
+        return
+
+    w_checks = int(stats.get("window_checks", 0))
+    w_ok = int(stats.get("window_ok", 0))
+    uptime_pct = round((w_ok / w_checks) * 100, 2) if w_checks > 0 else 100.0
+    avg_sec = round(float(stats.get("window_duration_sum", 0.0)) / w_ok, 2) if w_ok > 0 else 0.0
+
+    public_payload = {
+        "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "last_ok": state.get("last_ok"),
+        "uptime_pct": uptime_pct,
+        "total_checks": w_checks,
+        "outages": int(stats.get("window_outages", 0)),
+        "last_duration_sec": float(stats.get("last_duration_sec", 0.0)),
+        "last_boot_sec": float(stats.get("last_boot_sec", 0.0)),
+        "last_auth_sec": float(stats.get("last_auth_sec", 0.0)),
+        "last_config_sec": float(stats.get("last_config_sec", 0.0)),
+        "avg_duration_sec": avg_sec,
+        "max_duration_sec": float(stats.get("window_max_sec", 0.0)),
+        "ssl_days_left": stats.get("ssl_days_left"),
+        "ssl_expires_at": stats.get("ssl_expires_at"),
+        "latency_series": (state.get("latency_series") or [])[-90:],
+        "incidents": (state.get("incidents") or [])[-20:],
+    }
+
+    try:
+        headers = {
+            "Authorization": f"Bearer {gh_pat}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+        }
+        api_url = f"https://api.github.com/repos/{repo}/contents/status.json"
+        cur = HTTP.get(f"{api_url}?ref=gh-pages", headers=headers, timeout=12)
+        body: dict[str, Any] = {
+            "message": "chore: update live status telemetry [skip ci]",
+            "content": base64.b64encode(json.dumps(public_payload, ensure_ascii=False, indent=2).encode("utf-8")).decode("ascii"),
+            "branch": "gh-pages",
+        }
+        if cur.status_code == 200:
+            body["sha"] = cur.json().get("sha")
+        put_r = HTTP.put(api_url, headers=headers, json=body, timeout=15)
+        if put_r.ok:
+            stats["last_pages_sync_ts"] = now_ts
+            save_state_obj(state)
+    except Exception as exc:
+        logger.debug("تعذر تحديث status.json على GitHub Pages: %s", exc)
+
+
+def format_history_text(state: dict[str, Any]) -> str:
+    incidents = state.get("incidents") or []
+    if not incidents:
+        return "📜 Incident History (TaxOps):\n✅ Zero outages recorded in the log so far!"
+
+    lines = [f"📜 Recent RETA Outage History (Last {min(10, len(incidents))}):"]
+    for inc in reversed(incidents[-10:]):
+        st_at = inc.get("started_at", "?")
+        dur = inc.get("duration_str", "Ongoing 🔴")
+        layer = inc.get("layer", "Portal")
+        ack_str = f" | Ack: {inc['acked_by']}" if inc.get("acked_by") else ""
+        lines.append(f"• [{st_at}] Duration: {dur}\n  Layer: {layer}{ack_str}")
+    return "\n".join(lines)
 
 
 def save_state_obj(state: dict[str, Any]) -> None:
@@ -1148,7 +1277,14 @@ def build_status_report_text(state: dict[str, Any], header: str = "📊 RETA Por
         f"• Uptime (Window): {uptime_pct}%",
         f"• Checks: {w_checks} | Outages: {w_outages}",
         f"• Login Speed: Last {last_dur}s | Avg {avg_sec}s | Max {w_max}s",
+        (
+            f"• Step Breakdown: 🌐 Boot {stats.get('last_boot_sec', 0.0)}s | "
+            f"🔐 Auth {stats.get('last_auth_sec', 0.0)}s | "
+            f"📎 Config/Home {stats.get('last_config_sec', 0.0)}s"
+        ),
     ]
+    oncall_val = state.get("primary_oncall") or "all"
+    lines.append(f"• Voice On-Call: {'All Team Members' if oncall_val == 'all' else f'{oncall_val} (Primary -> All)'}")
     ssl_days = stats.get("ssl_days_left")
     if ssl_days is not None:
         lines.append(f"• SSL Certificate: Valid ({ssl_days} days left, exp {stats.get('ssl_expires_at')})")
@@ -1157,6 +1293,7 @@ def build_status_report_text(state: dict[str, Any], header: str = "📊 RETA Por
         lines.append(f"• Mute Mode: 🔕 Muted ({rem_m}m remaining)")
     elif state.get("incident_acked"):
         lines.append(f"• Incident Acked: 👷 Yes ({state.get('incident_acked_by')})")
+    lines.append(f"• Live Dashboard: {get_dashboard_url()}")
     lines.append(f"• Last Check: {updated_at}")
     return "\n".join(lines)
 
@@ -1327,14 +1464,61 @@ def start_telegram_bot_thread(
                             reply_to_message_id=msg_id,
                         )
                         live_res = check_rta_login(logger, shared_browser=None, capture_success_screenshot=True)
+                        b_line = f"\n⏱️ Breakdown: 🌐 Boot {live_res.boot_sec}s | 🔐 Auth {live_res.auth_sec}s | 📎 Config/Home {live_res.config_sec}s"
                         if live_res.success:
-                            cap = f"✅ RETA Live Check OK ({live_res.duration_sec}s) — Login & Home APIs Healthy{by_footer}"
+                            cap = f"✅ RETA Live Check OK ({live_res.duration_sec}s) — Login & Home APIs Healthy{b_line}{by_footer}"
                         else:
-                            cap = f"❌ RETA Live Check FAILED ({live_res.duration_sec}s)\nReason: {live_res.reason}{by_footer}"
+                            cap = f"❌ RETA Live Check FAILED ({live_res.duration_sec}s)\nReason: {live_res.reason}{b_line}{by_footer}"
                         send_bot_reply(chat_id, cap, live_res.screenshot_path, reply_to_message_id=msg_id)
+                    elif cmd == "/history":
+                        send_bot_reply(chat_id, f"{format_history_text(state)}{by_footer}", reply_to_message_id=msg_id)
+                    elif cmd == "/dashboard":
+                        send_bot_reply(
+                            chat_id,
+                            f"🌐 TaxOps RETA 24/7 Live Status Dashboard:\n{get_dashboard_url()}{by_footer}",
+                            reply_to_message_id=msg_id,
+                        )
+                    elif cmd == "/oncall":
+                        parts = text.split()
+                        if len(parts) < 2:
+                            cur_oc = state.get("primary_oncall") or "all"
+                            send_bot_reply(
+                                chat_id,
+                                (
+                                    f"📅 Current On-Call Mode: {cur_oc}\n"
+                                    "Usage:\n"
+                                    "• /oncall @username — Call primary engineer first, escalate to all if not /ack'd\n"
+                                    "• /oncall all — Ring all team members simultaneously"
+                                    f"{by_footer}"
+                                ),
+                                reply_to_message_id=msg_id,
+                            )
+                        else:
+                            arg = parts[1].strip()
+                            if arg.lower() == "all":
+                                state["primary_oncall"] = "all"
+                                save_state_obj(state)
+                                send_bot_reply(
+                                    chat_id,
+                                    f"📞 On-Call set to ALL team members simultaneously.{by_footer}",
+                                    reply_to_message_id=msg_id,
+                                )
+                            else:
+                                target_u = arg if arg.startswith("@") else f"@{arg}"
+                                state["primary_oncall"] = target_u
+                                save_state_obj(state)
+                                send_bot_reply(
+                                    chat_id,
+                                    f"📅 Primary On-Call set to {target_u}!\nInitial outage rings {target_u} first, then escalates to ALL if unacknowledged.{by_footer}",
+                                    reply_to_message_id=msg_id,
+                                )
                     elif cmd == "/ack":
                         state["incident_acked"] = True
-                        state["incident_acked_by"] = f"{who_display} at {datetime.now().strftime('%H:%M')}"
+                        ack_stamp = f"{who_display} at {datetime.now().strftime('%H:%M')}"
+                        state["incident_acked_by"] = ack_stamp
+                        incidents = state.get("incidents") or []
+                        if incidents and incidents[-1].get("ended_at") is None:
+                            incidents[-1]["acked_by"] = who_display
                         save_state_obj(state)
                         send_bot_reply(
                             chat_id,
@@ -1393,15 +1577,16 @@ def start_telegram_bot_thread(
                         help_text = "\n".join(
                             [
                                 "🛡️ TaxOps RETA Monitor Bot Commands:",
-                                "/status — Current status, SSL, speed & uptime %",
+                                "/status — Current status, breakdown, SSL & uptime %",
                                 "/check — Run live login check + screenshot now",
+                                "/history — View recent RETA outage log & durations",
+                                "/oncall [@user|all] — Set tiered primary on-call shift",
+                                "/dashboard — Open 24/7 Live Web Status Page",
                                 "/ack — Acknowledge outage & stop repeat calls",
                                 "/mute [mins] — Pause alerts during maintenance (e.g. /mute 30)",
                                 "/unmute — Resume alerts immediately",
                                 "/ssl — Inspect RETA SSL certificate expiry",
                                 "/simulate — Simulate outage (Telegram + TG Call ONLY)",
-                                "/report — Detailed rolling SLA & outage stats",
-                                "/linkgroup — Subscribe this Telegram group to alerts",
                             ]
                         )
                         send_bot_reply(chat_id, f"{help_text}{by_footer}", reply_to_message_id=msg_id)
@@ -1424,6 +1609,7 @@ def dispatch_all_targets(
     logger: logging.Logger,
     sms_message: Optional[str] = None,
     include_sms: bool = True,
+    tg_call_targets: Optional[list[str]] = None,
 ) -> bool:
     """Send notifications to primary TELEGRAM_CHAT_ID + any /linkgroup groups + SMS."""
     sent = dispatch_notifications(
@@ -1432,6 +1618,7 @@ def dispatch_all_targets(
         logger=logger,
         sms_message=sms_message,
         include_sms=include_sms,
+        tg_call_targets=tg_call_targets,
     )
     token = (os.getenv("TELEGRAM_BOT_TOKEN") or "").strip()
     if token and str_to_bool(os.getenv("TELEGRAM_ENABLED"), default=True):
@@ -1628,19 +1815,48 @@ def run_monitor_loop(
 
                 stats = state.setdefault("stats", default_stats())
                 stats["window_checks"] = int(stats.get("window_checks", 0)) + 1
+                series = state.setdefault("latency_series", [])
+                series.append(
+                    {
+                        "t": datetime.now().strftime("%H:%M:%S"),
+                        "ok": result.success,
+                        "total": result.duration_sec,
+                        "boot": result.boot_sec,
+                        "auth": result.auth_sec,
+                        "config": result.config_sec,
+                    }
+                )
+                if len(series) > 120:
+                    state["latency_series"] = series[-120:]
+
+                prev_ok = state.get("last_ok")
 
                 if result.success:
-                    logger.info("✅ نجح تسجيل الدخول (%s ثانية) -> %s", result.duration_sec, result.final_url)
+                    logger.info(
+                        "✅ نجح تسجيل الدخول (%s ثانية [Boot %ss | Auth %ss | Config %ss]) -> %s",
+                        result.duration_sec,
+                        result.boot_sec,
+                        result.auth_sec,
+                        result.config_sec,
+                        result.final_url,
+                    )
                     stats["window_ok"] = int(stats.get("window_ok", 0)) + 1
                     stats["window_duration_sum"] = round(float(stats.get("window_duration_sum", 0.0)) + result.duration_sec, 2)
                     stats["window_max_sec"] = max(float(stats.get("window_max_sec", 0.0)), result.duration_sec)
                     stats["last_duration_sec"] = result.duration_sec
+                    stats["last_boot_sec"] = result.boot_sec
+                    stats["last_auth_sec"] = result.auth_sec
+                    stats["last_config_sec"] = result.config_sec
 
-                    if consecutive_failures > 0 and alert_on_recovery:
+                    if consecutive_failures > 0:
                         started_ts = state.get("outage_started_ts")
                         downtime_sec = (time.time() - float(started_ts)) if started_ts else None
-                        recovery_msg = format_recovery_alert(result, consecutive_failures, downtime_sec=downtime_sec)
-                        if not is_alerts_muted(state):
+                        incidents = state.setdefault("incidents", [])
+                        if incidents and incidents[-1].get("ended_at") is None:
+                            incidents[-1]["ended_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                            incidents[-1]["duration_str"] = format_human_duration(downtime_sec or 0.0)
+                        if alert_on_recovery and not is_alerts_muted(state):
+                            recovery_msg = format_recovery_alert(result, consecutive_failures, downtime_sec=downtime_sec)
                             dispatch_all_targets(
                                 state,
                                 recovery_msg,
@@ -1649,7 +1865,7 @@ def run_monitor_loop(
                                 include_sms=False,
                             )
 
-                    # Feature 2: Slow Login Early Warning (Telegram only)
+                    # Feature 2: Slow Login Early Warning (Telegram only) with step breakdown
                     if result.duration_sec >= slow_threshold:
                         state["consecutive_slow"] = int(state.get("consecutive_slow", 0)) + 1
                         if (
@@ -1657,7 +1873,7 @@ def run_monitor_loop(
                             and not state.get("slow_alert_active")
                             and not is_alerts_muted(state)
                         ):
-                            slow_msg = format_slow_warning(result.duration_sec, slow_threshold)
+                            slow_msg = format_slow_warning(result, slow_threshold)
                             logger.warning("⏱️ بطء ملحوظ في تسجيل الدخول (%s ثانية)", result.duration_sec)
                             dispatch_all_targets(
                                 state,
@@ -1684,6 +1900,7 @@ def run_monitor_loop(
                     maybe_check_ssl_expiry(state, logger)
                     maybe_send_daily_digest(state, logger)
                     ping_deadman_heartbeat(logger)
+                    publish_status_to_gh_pages(state, logger, force=(prev_ok is False))
 
                     if once:
                         break
@@ -1697,6 +1914,18 @@ def run_monitor_loop(
                         state["outage_started_ts"] = time.time()
                         state["incident_acked"] = False
                         state["incident_acked_by"] = ""
+                        incidents = state.setdefault("incidents", [])
+                        incidents.append(
+                            {
+                                "started_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                                "ended_at": None,
+                                "duration_str": "Ongoing 🔴",
+                                "layer": result.failure_layer or "Portal",
+                                "acked_by": "",
+                            }
+                        )
+                        if len(incidents) > 20:
+                            state["incidents"] = incidents[-20:]
                     save_state_obj(state)
                     last_exit_code = 1
 
@@ -1709,13 +1938,14 @@ def run_monitor_loop(
 
                     escalation_interval = int((os.getenv("ESCALATION_INTERVAL_SECONDS") or "180").strip() or "180")
                     short_voice_sms_msg = format_sms_and_voice_alert()
+                    primary_oc = (state.get("primary_oncall") or "all").strip()
+                    initial_call_targets = None if primary_oc.lower() == "all" else [primary_oc]
 
                     if is_alerts_muted(state):
                         logger.info("🔕 التنبيهات مكتومة مؤقتاً بسبب وضع الصيانة (/mute).")
                     elif state.get("incident_acked"):
                         logger.info("👷 العطل مستلم بالفعل (%s) — تم إيقاف تكرار التنبيه والرن.", state.get("incident_acked_by"))
                     elif consecutive_failures == 1:
-                        # Initial confirmed outage -> fire ALL channels (Telegram + SMS + Vonage Call + Telegram Call)
                         alert_msg = format_failure_alert(result, consecutive_failures)
                         state["last_escalation_call_ts"] = time.time()
                         save_state_obj(state)
@@ -1726,20 +1956,19 @@ def run_monitor_loop(
                             logger=logger,
                             sms_message=short_voice_sms_msg,
                             include_sms=True,
+                            tg_call_targets=initial_call_targets,
                         )
                     else:
-                        # Ongoing unacknowledged outage -> check 3-minute Auto-Escalation!
                         since_last_call = time.time() - float(state.get("last_escalation_call_ts") or 0.0)
                         outage_elapsed = time.time() - float(state.get("outage_started_ts") or time.time())
                         if since_last_call >= escalation_interval:
                             esc_msg = (
                                 f"{format_sms_and_voice_alert()}\n"
                                 f"🔍 Layer: {result.failure_layer or 'Portal'}\n"
-                                f"🚨 Unacknowledged for {format_human_duration(outage_elapsed)} — Re-ringing TaxOps on Telegram! Send /ack to silence."
+                                f"🚨 Unacknowledged for {format_human_duration(outage_elapsed)} — Escalating Telegram calls to ALL TaxOps engineers! Send /ack to silence."
                             )
                             state["last_escalation_call_ts"] = time.time()
                             save_state_obj(state)
-                            # Send Telegram photo reminder + re-ring free Telegram Voice Call ONLY (no extra SMS/Vonage charge!)
                             dispatch_all_targets(
                                 state,
                                 esc_msg,
@@ -1748,8 +1977,10 @@ def run_monitor_loop(
                                 include_sms=False,
                             )
                             if str_to_bool(os.getenv("TELEGRAM_CALL_ENABLED"), default=False):
-                                send_telegram_voice_call(short_voice_sms_msg, logger)
+                                # Tier 2 Escalation always rings ALL configured engineers!
+                                send_telegram_voice_call(short_voice_sms_msg, logger, target_override=None)
 
+                    publish_status_to_gh_pages(state, logger, force=(consecutive_failures == 1))
                     maybe_send_daily_digest(state, logger)
                     if once:
                         break

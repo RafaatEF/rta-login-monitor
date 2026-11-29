@@ -76,6 +76,8 @@ jobs:
           ALERT_ON_RECOVERY: "true"
           CHECK_INTERVAL_SECONDS: "30"
           HEADLESS: "true"
+          GH_PAT: ${{ secrets.GH_PAT }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
         run: python monitor.py --duration 2700
 
       - name: Save updated alert state
