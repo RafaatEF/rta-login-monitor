@@ -17,6 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 import csv
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+import hashlib
 import io
 import json
 import logging
@@ -108,6 +109,11 @@ CORE_SERVICE_DEFS: dict[str, dict[str, str]] = {
         "label": "User Claims & Payments (getclaimsuser)",
         "spoken": "User Claims Service",
         "endpoint": "/be/retaapp/getclaimsuser",
+    },
+    "registration": {
+        "label": "Citizen Registration (registration)",
+        "spoken": "Citizen Registration Service",
+        "endpoint": "/be/retaapp/registration",
     },
 }
 
@@ -257,6 +263,9 @@ def _run_check_with_browser(
         try:
             if "/be/retaapp/getmobileconfp" in resp_url:
                 conf_state["status"] = resp.status
+                req_csrf = resp.headers.get("x-csrf-token", "")
+                if req_csrf:
+                    conf_state["csrf_token"] = req_csrf
                 if resp.status == 200:
                     conf_state["ok"] = True
                     try:
@@ -357,6 +366,102 @@ def _run_check_with_browser(
 
         boot_done_t = time.monotonic()
         boot_sec = round(boot_done_t - start_time, 2)
+
+        # Safe Non-Creating Health Probe for /be/retaapp/registration (uses pre-registered phone so 0 accounts/OTPs are created)
+        reg_probe_result: Optional[dict[str, Any]] = None
+        reg_overhead_sec = 0.0
+        if check_core_services:
+            reg_t0 = time.monotonic()
+            csrf_hdr = str(conf_state.get("csrf_token") or "")
+            for reg_attempt in range(2):
+                att_t0 = time.monotonic()
+                corr_id = str(uuid.uuid1())
+                reg_payload = {
+                    "correlation_id": corr_id,
+                    "countrycode": "eg",
+                    "dialcode": "+20",
+                    "firstname": "فحص",
+                    "restname": "النظام الآلي",
+                    "nationality": "1",
+                    "nationalid": "29001010100000",
+                    "nationalidattachment": "",
+                    "passportno": "",
+                    "passportnoattachment": "",
+                    "mobile_no": username,
+                    "birthdate": "1990-01-01",
+                    "birthplace": "1",
+                    "otherbirthplace": "",
+                    "gender": "1",
+                    "email": "healthcheck@rta.gov.eg",
+                    "password": "",
+                    "confirmpassword": "",
+                }
+                reg_body_str = json.dumps(reg_payload, ensure_ascii=False)
+                reg_sig = hashlib.sha256(reg_body_str.encode("utf-8")).hexdigest()
+                try:
+                    raw_reg = page.evaluate(
+                        """async ({bodyStr, sig, corrId, csrf}) => {
+                            const ctrl = new AbortController();
+                            const timer = setTimeout(() => ctrl.abort(), 20000);
+                            try {
+                                const headers = {
+                                    "content-type": "application/json",
+                                    "correlation_id": corrId,
+                                    "signature": sig
+                                };
+                                if (csrf) headers["x-csrf-token"] = csrf;
+                                const r = await fetch("/be/retaapp/registration", {
+                                    method: "POST",
+                                    headers,
+                                    body: bodyStr,
+                                    signal: ctrl.signal
+                                });
+                                const txt = await r.text();
+                                return {ok_fetch: true, status: r.status, text: txt.slice(0, 600)};
+                            } catch (e) {
+                                return {ok_fetch: false, status: 0, text: String(e)};
+                            } finally {
+                                clearTimeout(timer);
+                            }
+                        }""",
+                        {"bodyStr": reg_body_str, "sig": reg_sig, "corrId": corr_id, "csrf": csrf_hdr},
+                    )
+                except Exception as reg_exc:
+                    raw_reg = {"ok_fetch": False, "status": 0, "text": str(reg_exc)}
+
+                reg_lat = round(time.monotonic() - att_t0, 2)
+                r_stat = int(raw_reg.get("status") or 0)
+                r_txt = str(raw_reg.get("text") or "")
+
+                reg_err = ""
+                if not raw_reg.get("ok_fetch") or r_stat == 0:
+                    reg_err = f"Timeout / Network Error ({r_txt[:100]})"
+                elif r_stat >= 500 or r_stat == 404:
+                    reg_err = f"HTTP {r_stat}"
+                else:
+                    try:
+                        rj = json.loads(r_txt)
+                        r_code = str(rj.get("status_code", ""))
+                        r_msg = str(rj.get("status_message_ar") or rj.get("status_message_en") or rj.get("status_message") or "")
+                        if (
+                            r_code in ("9999", "-1", "500")
+                            or "خطأ عام" in r_msg
+                            or "general error" in r_msg.lower()
+                            or "invalid signature" in r_msg.lower()
+                        ):
+                            reg_err = f"status_code={r_code} ({r_msg or 'General Error'})"
+                    except Exception:
+                        reg_err = f"HTTP {r_stat} (Invalid JSON)"
+
+                if not reg_err:
+                    reg_probe_result = {"ok": True, "latency_sec": reg_lat, "error": "", "screenshot_path": None}
+                    break
+
+                reg_probe_result = {"ok": False, "latency_sec": reg_lat, "error": reg_err, "screenshot_path": None}
+                if reg_attempt == 0:
+                    page.wait_for_timeout(1000)
+
+            reg_overhead_sec = time.monotonic() - reg_t0
 
         # 2. Click phone input on Flutter canvas until input#tel-national mounts in flt-text-editing-host
         phone_focused = False
@@ -478,7 +583,7 @@ def _run_check_with_browser(
             pass
 
         end_check_t = time.monotonic()
-        duration = round(end_check_t - start_time, 2)
+        duration = round(max(0.1, end_check_t - start_time - reg_overhead_sec), 2)
         login_resp_t = login_state["ts"] or end_check_t
         auth_sec = round(max(0.0, login_resp_t - submit_click_t), 2)
         config_sec = round(max(0.0, end_check_t - login_resp_t), 2)
@@ -603,6 +708,30 @@ def _run_check_with_browser(
                 page.wait_for_timeout(350)
             except Exception:
                 pass
+
+            if check_core_services and reg_probe_result is not None:
+                if not reg_probe_result.get("ok"):
+                    try:
+                        page.goto(f"{url.rstrip('/')}/registerationPage", wait_until="domcontentloaded", timeout=15000)
+                        page.wait_for_timeout(2500)
+                        err_banner_txt = str(reg_probe_result.get("error") or "Registration Error")
+                        page.evaluate(
+                            """(errTxt) => {
+                                const box = document.createElement('div');
+                                box.style.cssText = 'position:fixed;bottom:24px;left:50%;transform:translateX(-50%);z-index:999999;background:rgba(127,29,29,0.95);color:#fff;border:2px solid #ef4444;border-radius:12px;padding:14px 22px;font-family:sans-serif;font-size:15px;font-weight:700;box-shadow:0 8px 24px rgba(0,0,0,0.45);direction:ltr;text-align:center;';
+                                box.textContent = '🔴 POST /be/retaapp/registration — ' + errTxt;
+                                document.body.appendChild(box);
+                            }""",
+                            err_banner_txt,
+                        )
+                        ts_reg = datetime.now().strftime("%Y%m%d_%H%M%S")
+                        reg_shot = SCREENSHOTS_DIR / f"svc_registration_fail_{ts_reg}.png"
+                        page.screenshot(path=str(reg_shot), full_page=False)
+                        prune_old_screenshots()
+                        reg_probe_result["screenshot_path"] = reg_shot
+                    except Exception:
+                        pass
+                core_results["registration"] = reg_probe_result
 
             return CheckResult(
                 success=True,
@@ -1781,8 +1910,8 @@ def build_status_report_text(state: dict[str, Any], header: str = "📊 RETA Por
     ]
     svcs_map = state.get("services") or {}
     if svcs_map:
-        lines.append("🧩 Core Tax Services (3m cycle):")
-        for sk in ("declarations", "debts", "claims"):
+        lines.append("🧩 Core Portal Services (3m cycle):")
+        for sk in tuple(CORE_SERVICE_DEFS.keys()):
             sv = svcs_map.get(sk) or {}
             s_ok = sv.get("ok")
             icon = "🟢" if s_ok is True else ("🔴" if s_ok is False else "⏳")
@@ -1980,7 +2109,7 @@ def start_telegram_bot_thread(
 
                             threading.Thread(target=_bg_cb_check, daemon=True).start()
                         elif cb_data == "act:services":
-                            send_bot_reply(cb_chat_id, f"⏳ Checking all 3 Core Tax Services... (by {who_cb})")
+                            send_bot_reply(cb_chat_id, f"⏳ Checking all 4 Core Portal Services... (by {who_cb})")
 
                             def _bg_cb_services(cid_t: str = cb_chat_id, who_t: str = who_cb) -> None:
                                 sr_all = check_rta_login(logger, shared_browser=None, capture_success_screenshot=True, check_core_services=True)
@@ -1988,11 +2117,16 @@ def start_telegram_bot_thread(
                                     send_bot_reply(cid_t, f"❌ Login Failed ({sr_all.duration_sec}s): {sr_all.reason}\n👤 Requested by: {who_t}", sr_all.screenshot_path)
                                 else:
                                     sl = [f"🧩 RETA Core Services (Login: {sr_all.duration_sec}s 🟢):"]
-                                    for sk in ("declarations", "debts", "claims"):
+                                    chosen_cb_shot = sr_all.screenshot_path
+                                    for sk in tuple(CORE_SERVICE_DEFS.keys()):
                                         s_item = (sr_all.core_services or {}).get(sk) or {}
-                                        sl.append(f"• {CORE_SERVICE_DEFS[sk]['label']}: {'🟢 OK' if s_item.get('ok') else '🔴 DOWN'} ({s_item.get('latency_sec', 0.0)}s)")
+                                        s_ok_b = s_item.get("ok")
+                                        err_t = f" — {s_item.get('error')}" if not s_ok_b else ""
+                                        sl.append(f"• {CORE_SERVICE_DEFS[sk]['label']}: {'🟢 OK' if s_ok_b else '🔴 DOWN'} ({s_item.get('latency_sec', 0.0)}s){err_t}")
+                                        if not s_ok_b and s_item.get("screenshot_path"):
+                                            chosen_cb_shot = s_item["screenshot_path"]
                                     sl.append(f"👤 Requested by: {who_t}")
-                                    send_bot_reply(cid_t, "\n".join(sl), sr_all.screenshot_path)
+                                    send_bot_reply(cid_t, "\n".join(sl), chosen_cb_shot)
 
                             threading.Thread(target=_bg_cb_services, daemon=True).start()
                         continue
@@ -2062,7 +2196,7 @@ def start_telegram_bot_thread(
                     elif cmd == "/services":
                         send_bot_reply(
                             chat_id,
-                            f"⏳ Testing Login + all 3 Core Tax Services (Declarations, Debts, Claims)...{by_footer}",
+                            f"⏳ Testing Login + all 4 Core Services (Declarations, Debts, Claims, Registration)...{by_footer}",
                             reply_to_message_id=msg_id,
                         )
 
@@ -2081,9 +2215,9 @@ def start_telegram_bot_thread(
                                     reply_to_message_id=mid_t,
                                 )
                             else:
-                                s_lines = [f"🧩 RETA Core Tax Services Live Check (Login: {svc_res.duration_sec}s 🟢):"]
+                                s_lines = [f"🧩 RETA Core Portal Services Live Check (Login: {svc_res.duration_sec}s 🟢):"]
                                 chosen_shot = svc_res.screenshot_path
-                                for sk in ("declarations", "debts", "claims"):
+                                for sk in tuple(CORE_SERVICE_DEFS.keys()):
                                     sr = (svc_res.core_services or {}).get(sk) or {}
                                     ok_flag = sr.get("ok")
                                     ic = "🟢 OK" if ok_flag else "🔴 DOWN"
