@@ -1,17 +1,17 @@
 {
-  "updated_at": "2026-11-29 14:05:51",
+  "updated_at": "2026-11-29 14:08:59",
   "last_ok": true,
   "incident_acked": false,
   "incident_acked_by": "",
-  "mute_until_ts": 1795952408.3488326,
+  "mute_until_ts": 1795955939.0204544,
   "uptime_pct": 100.0,
-  "total_checks": 356,
+  "total_checks": 359,
   "outages": 0,
-  "last_duration_sec": 17.45,
-  "last_boot_sec": 10.23,
-  "last_auth_sec": 2.31,
-  "last_config_sec": 3.45,
-  "avg_duration_sec": 23.37,
+  "last_duration_sec": 21.11,
+  "last_boot_sec": 10.33,
+  "last_auth_sec": 2.68,
+  "last_config_sec": 4.69,
+  "avg_duration_sec": 23.34,
   "max_duration_sec": 62.62,
   "ssl_days_left": 173,
   "ssl_expires_at": "2027-05-20",
@@ -22,8 +22,8 @@
       "label": "Tax Declarations (getuserdeclarations)",
       "endpoint": "/be/retaapp/getuserdeclarations",
       "ok": true,
-      "latency_sec": 0.78,
-      "last_checked": "2026-11-29 14:04:26",
+      "latency_sec": 1.03,
+      "last_checked": "2026-11-29 14:08:50",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -33,8 +33,8 @@
       "label": "Debt Units Claims (getmydebtunitsclaims)",
       "endpoint": "/be/retaapp/getmydebtunitsclaims",
       "ok": true,
-      "latency_sec": 1.97,
-      "last_checked": "2026-11-29 14:04:26",
+      "latency_sec": 2.47,
+      "last_checked": "2026-11-29 14:08:50",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -44,8 +44,8 @@
       "label": "User Claims & Payments (getclaimsuser)",
       "endpoint": "/be/retaapp/getclaimsuser",
       "ok": true,
-      "latency_sec": 3.86,
-      "last_checked": "2026-11-29 14:04:26",
+      "latency_sec": 4.44,
+      "last_checked": "2026-11-29 14:08:50",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -55,39 +55,15 @@
       "label": "Citizen Registration (registration)",
       "endpoint": "/be/retaapp/registration",
       "ok": false,
-      "latency_sec": 1.22,
-      "last_checked": "2026-11-29 14:04:26",
+      "latency_sec": 1.41,
+      "last_checked": "2026-11-29 14:08:50",
       "error": "status_code=90 (انتهت صلاحية الجلسة)",
       "acked": false,
       "acked_by": "",
-      "consecutive_failures": 17
+      "consecutive_failures": 18
     }
   },
   "latency_series": [
-    {
-      "t": "12:32:50",
-      "ok": true,
-      "total": 36.67,
-      "boot": 28.22,
-      "auth": 2.73,
-      "config": 4.18
-    },
-    {
-      "t": "12:33:49",
-      "ok": true,
-      "total": 17.59,
-      "boot": 9.56,
-      "auth": 2.31,
-      "config": 4.19
-    },
-    {
-      "t": "12:34:10",
-      "ok": true,
-      "total": 18.03,
-      "boot": 8.51,
-      "auth": 2.29,
-      "config": 3.94
-    },
     {
       "t": "12:34:39",
       "ok": true,
@@ -783,6 +759,30 @@
       "boot": 10.23,
       "auth": 2.31,
       "config": 3.45
+    },
+    {
+      "t": "14:06:21",
+      "ok": true,
+      "total": 16.81,
+      "boot": 8.14,
+      "auth": 1.88,
+      "config": 3.56
+    },
+    {
+      "t": "14:06:54",
+      "ok": true,
+      "total": 19.87,
+      "boot": 11.19,
+      "auth": 1.79,
+      "config": 3.64
+    },
+    {
+      "t": "14:08:50",
+      "ok": true,
+      "total": 21.11,
+      "boot": 10.33,
+      "auth": 2.68,
+      "config": 4.69
     }
   ],
   "incidents": [
