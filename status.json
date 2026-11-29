@@ -1,17 +1,17 @@
 {
-  "updated_at": "2026-11-29 12:10:32",
+  "updated_at": "2026-11-29 12:15:23",
   "last_ok": true,
   "incident_acked": false,
   "incident_acked_by": "",
   "mute_until_ts": 0.0,
   "uptime_pct": 100.0,
-  "total_checks": 243,
+  "total_checks": 249,
   "outages": 0,
-  "last_duration_sec": 19.7,
-  "last_boot_sec": 12.74,
-  "last_auth_sec": 1.92,
-  "last_config_sec": 3.44,
-  "avg_duration_sec": 24.3,
+  "last_duration_sec": 17.29,
+  "last_boot_sec": 9.46,
+  "last_auth_sec": 2.23,
+  "last_config_sec": 3.93,
+  "avg_duration_sec": 24.34,
   "max_duration_sec": 62.62,
   "ssl_days_left": 173,
   "ssl_expires_at": "2027-05-20",
@@ -22,8 +22,8 @@
       "label": "Tax Declarations (getuserdeclarations)",
       "endpoint": "/be/retaapp/getuserdeclarations",
       "ok": true,
-      "latency_sec": 3.41,
-      "last_checked": "2026-11-29 12:10:32",
+      "latency_sec": 3.6,
+      "last_checked": "2026-11-29 12:15:10",
       "acked": false,
       "acked_by": "",
       "consecutive_failures": 0
@@ -32,8 +32,8 @@
       "label": "Debt Units Claims (getmydebtunitsclaims)",
       "endpoint": "/be/retaapp/getmydebtunitsclaims",
       "ok": true,
-      "latency_sec": 8.4,
-      "last_checked": "2026-11-29 12:10:32",
+      "latency_sec": 7.85,
+      "last_checked": "2026-11-29 12:15:10",
       "acked": false,
       "acked_by": "",
       "consecutive_failures": 0
@@ -42,62 +42,24 @@
       "label": "User Claims & Payments (getclaimsuser)",
       "endpoint": "/be/retaapp/getclaimsuser",
       "ok": false,
-      "latency_sec": 10.82,
-      "last_checked": "2026-11-29 12:10:32",
+      "latency_sec": 10.9,
+      "last_checked": "2026-11-29 12:15:10",
       "acked": true,
       "acked_by": "Mohamed Salem (@Neqvix) at 11:14",
-      "consecutive_failures": 14
+      "consecutive_failures": 15
+    },
+    "registration": {
+      "label": "Citizen Registration (registration)",
+      "endpoint": "/be/retaapp/registration",
+      "ok": false,
+      "latency_sec": 0.2,
+      "last_checked": "2026-11-29 12:15:10",
+      "acked": false,
+      "acked_by": "",
+      "consecutive_failures": 1
     }
   },
   "latency_series": [
-    {
-      "t": "10:38:57",
-      "ok": true,
-      "total": 20.81,
-      "boot": 8.12,
-      "auth": 4.7,
-      "config": 4.63
-    },
-    {
-      "t": "10:40:16",
-      "ok": true,
-      "total": 36.77,
-      "boot": 28.68,
-      "auth": 2.12,
-      "config": 4.49
-    },
-    {
-      "t": "10:40:37",
-      "ok": true,
-      "total": 17.35,
-      "boot": 8.92,
-      "auth": 2.51,
-      "config": 4.42
-    },
-    {
-      "t": "10:41:08",
-      "ok": true,
-      "total": 17.66,
-      "boot": 9.19,
-      "auth": 2.11,
-      "config": 4.81
-    },
-    {
-      "t": "10:41:37",
-      "ok": true,
-      "total": 17.38,
-      "boot": 9.33,
-      "auth": 2.14,
-      "config": 4.37
-    },
-    {
-      "t": "10:42:08",
-      "ok": true,
-      "total": 18.44,
-      "boot": 8.52,
-      "auth": 2.45,
-      "config": 4.15
-    },
     {
       "t": "10:42:37",
       "ok": true,
@@ -769,6 +731,54 @@
       "boot": 12.74,
       "auth": 1.92,
       "config": 3.44
+    },
+    {
+      "t": "12:10:54",
+      "ok": true,
+      "total": 17.04,
+      "boot": 8.1,
+      "auth": 2.01,
+      "config": 3.69
+    },
+    {
+      "t": "12:11:55",
+      "ok": true,
+      "total": 22.79,
+      "boot": 14.82,
+      "auth": 2.64,
+      "config": 3.65
+    },
+    {
+      "t": "12:12:29",
+      "ok": true,
+      "total": 30.48,
+      "boot": 21.27,
+      "auth": 3.66,
+      "config": 4.08
+    },
+    {
+      "t": "12:12:49",
+      "ok": true,
+      "total": 17.12,
+      "boot": 8.8,
+      "auth": 2.71,
+      "config": 4.21
+    },
+    {
+      "t": "12:13:53",
+      "ok": true,
+      "total": 51.28,
+      "boot": 44.17,
+      "auth": 1.87,
+      "config": 3.82
+    },
+    {
+      "t": "12:15:10",
+      "ok": true,
+      "total": 17.29,
+      "boot": 9.46,
+      "auth": 2.23,
+      "config": 3.93
     }
   ],
   "incidents": [
@@ -784,6 +794,13 @@
       "ended_at": null,
       "duration_str": "Ongoing 🔴",
       "layer": "🧩 Partial: Debt Units Claims (getmydebtunitsclaims)",
+      "acked_by": ""
+    },
+    {
+      "started_at": "2026-11-29 12:15:10",
+      "ended_at": null,
+      "duration_str": "Ongoing 🔴",
+      "layer": "🧩 Partial: Citizen Registration (registration)",
       "acked_by": ""
     }
   ]
