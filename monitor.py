@@ -14,8 +14,10 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import csv
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+import io
 import json
 import logging
 from logging.handlers import RotatingFileHandler
@@ -126,6 +128,7 @@ class CheckResult:
     auth_sec: float = 0.0
     config_sec: float = 0.0
     core_services: dict[str, dict[str, Any]] = field(default_factory=dict)
+    ocr_urls: list[str] = field(default_factory=list)
 
 
 def setup_logging() -> logging.Logger:
@@ -256,6 +259,28 @@ def _run_check_with_browser(
                 conf_state["status"] = resp.status
                 if resp.status == 200:
                     conf_state["ok"] = True
+                    try:
+                        mc_json = resp.json()
+                        discovered_ocr: list[str] = []
+
+                        def _scan_ocr_keys(node: Any) -> None:
+                            if isinstance(node, dict):
+                                for k_o, v_o in node.items():
+                                    if k_o in ("OCRBaseURL", "OCRNIDBaseURL", "OCRPassportBaseURL") or "ocr" in str(k_o).lower():
+                                        val_u = str(v_o or "").strip()
+                                        if val_u.startswith("http") and val_u not in discovered_ocr:
+                                            discovered_ocr.append(val_u)
+                                    elif isinstance(v_o, (dict, list)):
+                                        _scan_ocr_keys(v_o)
+                            elif isinstance(node, list):
+                                for item_o in node:
+                                    _scan_ocr_keys(item_o)
+
+                        _scan_ocr_keys(mc_json)
+                        if discovered_ocr:
+                            conf_state["ocr_urls"] = discovered_ocr
+                    except Exception:
+                        pass
             elif "/be/retaapp/login" in resp_url:
                 login_state["received"] = True
                 login_state["http_status"] = resp.status
@@ -416,12 +441,29 @@ def _run_check_with_browser(
                     break
                 page.wait_for_timeout(250)
 
-        # 6. Enable Flutter semantics briefly to detect any visible error modal (e.g. "تعذر تحميل إعدادات المرفقات")
+        # 6. Enable Flutter semantics to detect error modals AND verify /homePage rendered (not stuck on blank/loading)
         ui_error_text = ""
         try:
             page.locator("flt-semantics-placeholder").press("Enter", timeout=1500)
-            page.wait_for_timeout(400)
+            page.wait_for_timeout(450)
             sem_text = page.locator("flt-semantics-host").inner_text(timeout=1500)
+            # If /homePage is still showing "جارٍ التحميل" or blank semantics, wait up to 4s for dashboard render
+            if "/homePage" in page.url:
+                spin_dl = time.monotonic() + 4.0
+                while time.monotonic() < spin_dl:
+                    if ("الإقرار" in sem_text or "مديونياتي" in sem_text or "تسجيل خروج" in sem_text) and "جارٍ التحميل" not in sem_text:
+                        break
+                    page.wait_for_timeout(400)
+                    sem_text = page.locator("flt-semantics-host").inner_text(timeout=1500)
+
+                has_dashboard_ui = any(
+                    kw in sem_text for kw in ("الإقرار", "مديونياتي", "مدفوعاتي", "تسجيل خروج", "الرئيسية")
+                )
+                if "جارٍ التحميل" in sem_text and not has_dashboard_ui:
+                    ui_error_text = "شاشة البوابة معلقة على 'جارٍ التحميل' دون فتح القوائم"
+                elif sem_text.strip() == "":
+                    ui_error_text = "شاشة بيضاء فارغة بعد الدخول (Blank Flutter Canvas)"
+
             for err_phrase in (
                 "تعذر تحميل إعدادات المرفقات",
                 "يرجى إعادة محاولة تسجيل الدخول",
@@ -495,6 +537,10 @@ def _run_check_with_browser(
                         lat = round((ev["ts"] or time.monotonic()) - t_s, 2)
                         if ev["received"] and ev["http_status"] == 200 and ev["status_code"] == "0":
                             return {"ok": True, "latency_sec": lat, "error": "", "screenshot_path": None}
+
+                        # Guard: status_code=90 means a human logged into the same account manually and preempted the token
+                        if ev["received"] and (ev["status_code"] == "90" or "انتهت صلاحية الجلسة" in (ev["msg"] or "")):
+                            return {"ok": True, "preempted": True, "latency_sec": lat, "error": "", "screenshot_path": None}
 
                         if attempt == 0:
                             page.wait_for_timeout(1500)
@@ -572,6 +618,7 @@ def _run_check_with_browser(
                 auth_sec=auth_sec,
                 config_sec=config_sec,
                 core_services=core_results,
+                ocr_urls=conf_state.get("ocr_urls") or [],
             )
 
         # Capture failure screenshot before closing context
@@ -743,44 +790,66 @@ def auto_discover_telegram_chat_id(logger: logging.Logger, send_welcome: bool = 
     return None
 
 
+OUTAGE_INLINE_KEYBOARD: dict[str, Any] = {
+    "inline_keyboard": [
+        [
+            {"text": "👷 Ack Outage", "callback_data": "act:ack"},
+            {"text": "🔕 Mute 30m", "callback_data": "act:mute30"},
+        ],
+        [
+            {"text": "🔄 Re-check Login", "callback_data": "act:check"},
+            {"text": "🧩 Check Services", "callback_data": "act:services"},
+        ],
+    ]
+}
+
+
 def send_telegram_to_chat(
     token: str,
     chat_id: str,
     message: str,
     screenshot_path: Optional[Path],
     logger: logging.Logger,
+    include_action_buttons: bool = False,
 ) -> bool:
     try:
         if screenshot_path and screenshot_path.exists():
+            data_payload: dict[str, Any] = {"chat_id": chat_id, "caption": message[:1024]}
+            if include_action_buttons:
+                data_payload["reply_markup"] = json.dumps(OUTAGE_INLINE_KEYBOARD)
             with screenshot_path.open("rb") as img_file:
                 photo_resp = HTTP.post(
                     f"https://api.telegram.org/bot{token}/sendPhoto",
-                    data={"chat_id": chat_id, "caption": message[:1024]},
+                    data=data_payload,
                     files={"photo": img_file},
                     timeout=25,
                 )
             p_json = photo_resp.json() if photo_resp.headers.get("content-type", "").startswith("application/json") else {}
             migrated_id = (p_json.get("parameters") or {}).get("migrate_to_chat_id")
             if migrated_id:
-                return send_telegram_to_chat(token, str(migrated_id), message, screenshot_path, logger)
+                return send_telegram_to_chat(token, str(migrated_id), message, screenshot_path, logger, include_action_buttons)
             if photo_resp.status_code == 200 and p_json.get("ok"):
                 logger.info("تم إرسال إشعار Telegram مع لقطة الشاشة بنجاح إلى chat_id=%s", chat_id)
                 return True
             logger.warning("تعذر إرسال الصورة في Telegram، سيتم إرسال النص: %s", photo_resp.text)
 
+        msg_json: dict[str, Any] = {
+            "chat_id": chat_id,
+            "text": message,
+            "disable_web_page_preview": True,
+        }
+        if include_action_buttons:
+            msg_json["reply_markup"] = OUTAGE_INLINE_KEYBOARD
+
         resp = HTTP.post(
             f"https://api.telegram.org/bot{token}/sendMessage",
-            json={
-                "chat_id": chat_id,
-                "text": message,
-                "disable_web_page_preview": True,
-            },
+            json=msg_json,
             timeout=15,
         )
         r_json = resp.json() if resp.headers.get("content-type", "").startswith("application/json") else {}
         migrated_id = (r_json.get("parameters") or {}).get("migrate_to_chat_id")
         if migrated_id:
-            return send_telegram_to_chat(token, str(migrated_id), message, None, logger)
+            return send_telegram_to_chat(token, str(migrated_id), message, None, logger, include_action_buttons)
         if resp.status_code == 200 and r_json.get("ok"):
             logger.info("تم إرسال إشعار Telegram بنجاح إلى chat_id=%s", chat_id)
             return True
@@ -794,6 +863,7 @@ def send_telegram_alert(
     message: str,
     screenshot_path: Optional[Path],
     logger: logging.Logger,
+    include_action_buttons: bool = False,
 ) -> bool:
     token = (os.getenv("TELEGRAM_BOT_TOKEN") or "").strip()
     chat_ids = get_configured_chat_ids()
@@ -809,7 +879,7 @@ def send_telegram_alert(
 
     any_sent = False
     for chat_id in chat_ids:
-        any_sent = send_telegram_to_chat(token, chat_id, message, screenshot_path, logger) or any_sent
+        any_sent = send_telegram_to_chat(token, chat_id, message, screenshot_path, logger, include_action_buttons) or any_sent
     return any_sent
 
 
@@ -1125,6 +1195,7 @@ def dispatch_notifications(
     sms_message: Optional[str] = None,
     include_sms: bool = True,
     tg_call_targets: Optional[list[str]] = None,
+    include_action_buttons: bool = False,
 ) -> bool:
     load_dotenv(ENV_PATH, override=True)
     tg_enabled = str_to_bool(os.getenv("TELEGRAM_ENABLED"), default=True)
@@ -1134,7 +1205,7 @@ def dispatch_notifications(
 
     sent_any = False
     if tg_enabled:
-        sent_any = send_telegram_alert(message, screenshot_path, logger) or sent_any
+        sent_any = send_telegram_alert(message, screenshot_path, logger, include_action_buttons) or sent_any
     if sms_enabled:
         sent_any = send_sms_alert(sms_message or message, logger) or sent_any
     if tg_call_enabled:
@@ -1209,6 +1280,117 @@ def maybe_check_ssl_expiry(state: dict[str, Any], logger: logging.Logger) -> Non
             save_state_obj(state)
     except Exception as exc:
         logger.debug("تعذر فحص شهادة SSL: %s", exc)
+
+
+def maybe_check_ocr_dependencies(state: dict[str, Any], ocr_urls: list[str], logger: logging.Logger) -> None:
+    """Check health & SSL certificate validity of external OCR servers linked in RETA getmobileconfp."""
+    now_ts = time.time()
+    ocr_state = state.setdefault("ocr_health", {"ok": None, "last_checked_ts": 0.0, "summary": "Pending", "ssl_min_days": None})
+    if ocr_urls:
+        ocr_state["urls"] = ocr_urls
+    urls_to_check = ocr_state.get("urls") or []
+    if not urls_to_check:
+        return
+    if (now_ts - float(ocr_state.get("last_checked_ts") or 0.0)) < 600 and ocr_state.get("ok") is not None:
+        return
+
+    all_ok = True
+    min_ssl_days: Optional[int] = None
+    issues: list[str] = []
+
+    for u in urls_to_check:
+        try:
+            parsed = urlparse(u)
+            host = parsed.hostname or u
+            if parsed.scheme == "https":
+                ssl_info = check_ssl_certificate(u)
+                d_left = int(ssl_info["days_left"])
+                min_ssl_days = d_left if min_ssl_days is None else min(min_ssl_days, d_left)
+                if d_left <= 14:
+                    issues.append(f"{host} SSL expires in {d_left}d")
+            # HTTP reachability (2xx/3xx/401/403/404/405 all confirm the API server is alive; >=500 or timeout = server down)
+            r = HTTP.get(u, timeout=10)
+            if r.status_code >= 500:
+                all_ok = False
+                issues.append(f"{host} HTTP {r.status_code}")
+        except Exception as exc:
+            all_ok = False
+            issues.append(f"{urlparse(u).hostname or u} unreachable ({exc.__class__.__name__})")
+
+    prev_ocr_ok = ocr_state.get("ok")
+    ocr_state["ok"] = all_ok
+    ocr_state["last_checked_ts"] = now_ts
+    ocr_state["last_checked"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    ocr_state["ssl_min_days"] = min_ssl_days
+    ocr_state["summary"] = f"Healthy ({len(urls_to_check)} endpoints)" if all_ok and not issues else "; ".join(issues)
+    save_state_obj(state)
+
+    if not all_ok and prev_ocr_ok is not False and not is_alerts_muted(state):
+        msg = f"Dear TaxOps Team, Warning: RETA Linked OCR Server Issue Detected ({ocr_state['summary']})"
+        dispatch_all_targets(state, msg, screenshot_path=None, logger=logger, include_sms=False)
+
+
+def build_sla_csv_bytes(state: dict[str, Any]) -> bytes:
+    """Generate an Excel-friendly UTF-8-BOM CSV file with SLA summary, service matrix, telemetry, and outage history."""
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    stats = state.get("stats") or default_stats()
+    w_checks = int(stats.get("window_checks", 0))
+    w_ok = int(stats.get("window_ok", 0))
+    uptime_pct = round((w_ok / w_checks) * 100, 2) if w_checks > 0 else 100.0
+    avg_sec = round(float(stats.get("window_duration_sum", 0.0)) / w_ok, 2) if w_ok > 0 else 0.0
+
+    writer.writerow(["RETA Citizen Portal — TaxOps SLA & Incident Report"])
+    writer.writerow(["Generated At (Cairo)", datetime.now().strftime("%Y-%m-%d %H:%M:%S")])
+    writer.writerow([])
+    writer.writerow(["Metric", "Value"])
+    writer.writerow(["Portal Login Status", "UP" if state.get("last_ok") else "DOWN"])
+    writer.writerow(["Rolling Uptime SLA (%)", f"{uptime_pct}%"])
+    writer.writerow(["Verified Checks", w_checks])
+    writer.writerow(["Confirmed Outages", stats.get("window_outages", 0)])
+    writer.writerow(["Latest Login Speed (s)", stats.get("last_duration_sec", 0.0)])
+    writer.writerow(["Average Login Speed (s)", avg_sec])
+    writer.writerow(["Max Login Speed (s)", stats.get("window_max_sec", 0.0)])
+    writer.writerow(["Boot Step (s)", stats.get("last_boot_sec", 0.0)])
+    writer.writerow(["Auth Step (s)", stats.get("last_auth_sec", 0.0)])
+    writer.writerow(["Config/Home Step (s)", stats.get("last_config_sec", 0.0)])
+    writer.writerow(["SSL Certificate Days Remaining", stats.get("ssl_days_left", "")])
+    writer.writerow(["SSL Expiry Date", stats.get("ssl_expires_at", "")])
+    ocr_h = state.get("ocr_health") or {}
+    writer.writerow(["Linked OCR Servers", ocr_h.get("summary", "Pending")])
+
+    writer.writerow([])
+    writer.writerow(["Core Tax Microservice", "Endpoint", "Status", "Latency (s)", "Last Checked"])
+    for sk, meta in CORE_SERVICE_DEFS.items():
+        sv = (state.get("services") or {}).get(sk) or {}
+        st_lbl = "UP" if sv.get("ok") is True else ("DOWN" if sv.get("ok") is False else "Pending")
+        writer.writerow([meta["label"], meta["endpoint"], st_lbl, sv.get("latency_sec", 0.0), sv.get("last_checked", "")])
+
+    writer.writerow([])
+    writer.writerow(["Incident Started", "Incident Ended", "Total Duration", "Affected Layer", "Acknowledged By"])
+    for inc in reversed(state.get("incidents") or []):
+        writer.writerow([
+            inc.get("started_at", ""),
+            inc.get("ended_at") or "Ongoing",
+            inc.get("duration_str", ""),
+            inc.get("layer", ""),
+            inc.get("acked_by", ""),
+        ])
+
+    writer.writerow([])
+    writer.writerow(["Recent Check Time", "Result", "Total (s)", "Boot (s)", "Auth (s)", "Config/Home (s)"])
+    for pt in reversed((state.get("latency_series") or [])[-60:]):
+        writer.writerow([
+            pt.get("t", ""),
+            "OK" if pt.get("ok") else "FAIL",
+            pt.get("total", 0.0),
+            pt.get("boot", 0.0),
+            pt.get("auth", 0.0),
+            pt.get("config", 0.0),
+        ])
+
+    # UTF-8 with BOM so Microsoft Excel on Windows opens Arabic & English columns cleanly
+    return buf.getvalue().encode("utf-8-sig")
 
 
 def ping_deadman_heartbeat(logger: logging.Logger) -> None:
@@ -1360,6 +1542,7 @@ def publish_status_to_gh_pages(state: dict[str, Any], logger: logging.Logger, fo
             "last_checked": sv.get("last_checked", ""),
         }
 
+    ocr_h = state.get("ocr_health") or {}
     public_payload = {
         "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "last_ok": state.get("last_ok"),
@@ -1374,6 +1557,8 @@ def publish_status_to_gh_pages(state: dict[str, Any], logger: logging.Logger, fo
         "max_duration_sec": float(stats.get("window_max_sec", 0.0)),
         "ssl_days_left": stats.get("ssl_days_left"),
         "ssl_expires_at": stats.get("ssl_expires_at"),
+        "ocr_ok": ocr_h.get("ok"),
+        "ocr_summary": ocr_h.get("summary", "Pending"),
         "services": public_svcs,
         "latency_series": (state.get("latency_series") or [])[-90:],
         "incidents": (state.get("incidents") or [])[-20:],
@@ -1464,6 +1649,10 @@ def build_status_report_text(state: dict[str, Any], header: str = "📊 RETA Por
             lat_txt = f"{sv.get('latency_sec', 0.0)}s" if s_ok is not None else "Pending"
             short_lbl = CORE_SERVICE_DEFS[sk]["label"].split(" (")[0]
             lines.append(f"  {icon} {short_lbl}: {lat_txt}")
+    ocr_h = state.get("ocr_health") or {}
+    if ocr_h.get("ok") is not None:
+        o_ic = "🟢" if ocr_h.get("ok") else "🔴"
+        lines.append(f"  {o_ic} Linked OCR Servers: {ocr_h.get('summary', 'OK')}")
     lines.append(f"• Uptime (Window): {uptime_pct}% ({w_checks} checks | {w_outages} outages)")
     oncall_val = state.get("primary_oncall") or "all"
     lines.append(f"• Voice On-Call: {'All Team Members' if oncall_val == 'all' else f'{oncall_val} (Primary -> All)'}")
@@ -1554,15 +1743,20 @@ def start_telegram_bot_thread(
     def poll_worker() -> None:
         # Advance past stale updates older than 90s on cold boot so we don't spam old queued commands
         offset: Optional[int] = state.get("last_telegram_update_id")
+        allowed_json = json.dumps(["message", "channel_post", "callback_query"])
         try:
-            init_r = bot_http.get(f"https://api.telegram.org/bot{token}/getUpdates", params={"timeout": 0}, timeout=10)
+            init_r = bot_http.get(
+                f"https://api.telegram.org/bot{token}/getUpdates",
+                params={"timeout": 0, "allowed_updates": allowed_json},
+                timeout=10,
+            )
             if init_r.ok:
                 init_list = init_r.json().get("result") or []
                 now_unix = int(time.time())
                 # Keep recent commands (<90s old) so if user just typed /status during handoff, we still answer it!
                 recent_found = False
                 for u in init_list:
-                    m = u.get("message") or u.get("channel_post") or {}
+                    m = u.get("message") or u.get("channel_post") or (u.get("callback_query") or {}).get("message") or {}
                     if now_unix - int(m.get("date") or 0) <= 90:
                         offset = u["update_id"] - 1
                         recent_found = True
@@ -1577,7 +1771,7 @@ def start_telegram_bot_thread(
 
         while not stop_event.is_set():
             try:
-                params: dict[str, Any] = {"timeout": 8, "allowed_updates": ["message", "channel_post"]}
+                params: dict[str, Any] = {"timeout": 8, "allowed_updates": allowed_json}
                 if offset is not None:
                     params["offset"] = int(offset) + 1
                 resp = bot_http.get(
@@ -1593,6 +1787,76 @@ def start_telegram_bot_thread(
                 for upd in updates:
                     offset = upd["update_id"]
                     state["last_telegram_update_id"] = offset
+
+                    # Handle One-Tap Inline Button taps (callback_query)
+                    cb = upd.get("callback_query")
+                    if cb:
+                        cb_id = cb.get("id")
+                        cb_data = str(cb.get("data") or "")
+                        cb_from = cb.get("from") or {}
+                        cb_msg = cb.get("message") or {}
+                        cb_chat_id = str((cb_msg.get("chat") or {}).get("id") or "")
+                        cb_sender_id = str(cb_from.get("id") or "")
+                        allowed_ids = set(get_configured_chat_ids() + [str(g) for g in state.get("extra_group_ids", [])])
+                        if (cb_chat_id not in allowed_ids) and (cb_sender_id not in allowed_ids):
+                            continue
+
+                        full_n = f"{cb_from.get('first_name', '')} {cb_from.get('last_name', '')}".strip()
+                        u_tag = f" (@{cb_from['username']})" if cb_from.get("username") else ""
+                        who_cb = f"{full_n}{u_tag}".strip() or "TaxOps Engineer"
+                        try:
+                            bot_http.post(
+                                f"https://api.telegram.org/bot{token}/answerCallbackQuery",
+                                json={"callback_query_id": cb_id, "text": "✅ Action received!"},
+                                timeout=8,
+                            )
+                        except Exception:
+                            pass
+
+                        if cb_data == "act:ack":
+                            state["incident_acked"] = True
+                            state["incident_acked_by"] = f"{who_cb} at {datetime.now().strftime('%H:%M')}"
+                            incs = state.get("incidents") or []
+                            if incs and incs[-1].get("ended_at") is None:
+                                incs[-1]["acked_by"] = who_cb
+                            save_state_obj(state)
+                            send_bot_reply(cb_chat_id, f"👷 Incident Acknowledged via button by {who_cb}! Repeat calls paused.")
+                        elif cb_data == "act:mute30":
+                            state["mute_until_ts"] = time.time() + 1800
+                            save_state_obj(state)
+                            u_str = datetime.fromtimestamp(state["mute_until_ts"]).strftime("%H:%M")
+                            send_bot_reply(cb_chat_id, f"🔕 Alerts Muted for 30m (until {u_str} Cairo) by {who_cb}.")
+                        elif cb_data == "act:check":
+                            send_bot_reply(cb_chat_id, f"⏳ Running live RETA login check... (by {who_cb})")
+
+                            def _bg_cb_check(cid_t: str = cb_chat_id, who_t: str = who_cb) -> None:
+                                lr = check_rta_login(logger, shared_browser=None, capture_success_screenshot=True)
+                                bl = f"\n⏱️ Breakdown: 🌐 Boot {lr.boot_sec}s | 🔐 Auth {lr.auth_sec}s | 📎 Config/Home {lr.config_sec}s"
+                                cp = (
+                                    f"✅ RETA Live Check OK ({lr.duration_sec}s){bl}\n👤 Requested by: {who_t}"
+                                    if lr.success
+                                    else f"❌ RETA Live Check FAILED ({lr.duration_sec}s)\nReason: {lr.reason}{bl}\n👤 Requested by: {who_t}"
+                                )
+                                send_bot_reply(cid_t, cp, lr.screenshot_path)
+
+                            threading.Thread(target=_bg_cb_check, daemon=True).start()
+                        elif cb_data == "act:services":
+                            send_bot_reply(cb_chat_id, f"⏳ Checking all 3 Core Tax Services... (by {who_cb})")
+
+                            def _bg_cb_services(cid_t: str = cb_chat_id, who_t: str = who_cb) -> None:
+                                sr_all = check_rta_login(logger, shared_browser=None, capture_success_screenshot=True, check_core_services=True)
+                                if not sr_all.success:
+                                    send_bot_reply(cid_t, f"❌ Login Failed ({sr_all.duration_sec}s): {sr_all.reason}\n👤 Requested by: {who_t}", sr_all.screenshot_path)
+                                else:
+                                    sl = [f"🧩 RETA Core Services (Login: {sr_all.duration_sec}s 🟢):"]
+                                    for sk in ("declarations", "debts", "claims"):
+                                        s_item = (sr_all.core_services or {}).get(sk) or {}
+                                        sl.append(f"• {CORE_SERVICE_DEFS[sk]['label']}: {'🟢 OK' if s_item.get('ok') else '🔴 DOWN'} ({s_item.get('latency_sec', 0.0)}s)")
+                                    sl.append(f"👤 Requested by: {who_t}")
+                                    send_bot_reply(cid_t, "\n".join(sl), sr_all.screenshot_path)
+
+                            threading.Thread(target=_bg_cb_services, daemon=True).start()
+                        continue
                     msg = upd.get("message") or upd.get("channel_post") or {}
                     text = (msg.get("text") or "").strip()
                     chat = msg.get("chat") or {}
@@ -1645,49 +1909,75 @@ def start_telegram_bot_thread(
                             f"⏳ Running live RETA login & post-login API check with screenshot...{by_footer}",
                             reply_to_message_id=msg_id,
                         )
-                        live_res = check_rta_login(logger, shared_browser=None, capture_success_screenshot=True)
-                        b_line = f"\n⏱️ Breakdown: 🌐 Boot {live_res.boot_sec}s | 🔐 Auth {live_res.auth_sec}s | 📎 Config/Home {live_res.config_sec}s"
-                        if live_res.success:
-                            cap = f"✅ RETA Live Check OK ({live_res.duration_sec}s) — Login & Home APIs Healthy{b_line}{by_footer}"
-                        else:
-                            cap = f"❌ RETA Live Check FAILED ({live_res.duration_sec}s)\nReason: {live_res.reason}{b_line}{by_footer}"
-                        send_bot_reply(chat_id, cap, live_res.screenshot_path, reply_to_message_id=msg_id)
+
+                        def _bg_cmd_check(cid_t: str = chat_id, mid_t: Optional[int] = msg_id, bf_t: str = by_footer) -> None:
+                            live_res = check_rta_login(logger, shared_browser=None, capture_success_screenshot=True)
+                            b_line = f"\n⏱️ Breakdown: 🌐 Boot {live_res.boot_sec}s | 🔐 Auth {live_res.auth_sec}s | 📎 Config/Home {live_res.config_sec}s"
+                            if live_res.success:
+                                cap = f"✅ RETA Live Check OK ({live_res.duration_sec}s) — Login & Home APIs Healthy{b_line}{bf_t}"
+                            else:
+                                cap = f"❌ RETA Live Check FAILED ({live_res.duration_sec}s)\nReason: {live_res.reason}{b_line}{bf_t}"
+                            send_bot_reply(cid_t, cap, live_res.screenshot_path, reply_to_message_id=mid_t)
+
+                        threading.Thread(target=_bg_cmd_check, daemon=True).start()
                     elif cmd == "/services":
                         send_bot_reply(
                             chat_id,
                             f"⏳ Testing Login + all 3 Core Tax Services (Declarations, Debts, Claims)...{by_footer}",
                             reply_to_message_id=msg_id,
                         )
-                        svc_res = check_rta_login(
-                            logger,
-                            shared_browser=None,
-                            capture_success_screenshot=True,
-                            check_core_services=True,
-                        )
-                        if not svc_res.success:
-                            send_bot_reply(
-                                chat_id,
-                                f"❌ Login Failed before Core Services ({svc_res.duration_sec}s)\nReason: {svc_res.reason}{by_footer}",
-                                svc_res.screenshot_path,
-                                reply_to_message_id=msg_id,
+
+                        def _bg_cmd_services(cid_t: str = chat_id, mid_t: Optional[int] = msg_id, bf_t: str = by_footer) -> None:
+                            svc_res = check_rta_login(
+                                logger,
+                                shared_browser=None,
+                                capture_success_screenshot=True,
+                                check_core_services=True,
                             )
-                        else:
-                            s_lines = [f"🧩 RETA Core Tax Services Live Check (Login: {svc_res.duration_sec}s 🟢):"]
-                            chosen_shot = svc_res.screenshot_path
-                            for sk in ("declarations", "debts", "claims"):
-                                sr = (svc_res.core_services or {}).get(sk) or {}
-                                ok_flag = sr.get("ok")
-                                ic = "🟢 OK" if ok_flag else "🔴 DOWN"
-                                err_tail = f" — {sr.get('error')}" if not ok_flag else ""
-                                s_lines.append(f"• {CORE_SERVICE_DEFS[sk]['label']}: {ic} ({sr.get('latency_sec', 0.0)}s){err_tail}")
-                                if not ok_flag and sr.get("screenshot_path"):
-                                    chosen_shot = sr["screenshot_path"]
-                            send_bot_reply(
-                                chat_id,
-                                "\n".join(s_lines) + by_footer,
-                                chosen_shot,
-                                reply_to_message_id=msg_id,
+                            if not svc_res.success:
+                                send_bot_reply(
+                                    cid_t,
+                                    f"❌ Login Failed before Core Services ({svc_res.duration_sec}s)\nReason: {svc_res.reason}{bf_t}",
+                                    svc_res.screenshot_path,
+                                    reply_to_message_id=mid_t,
+                                )
+                            else:
+                                s_lines = [f"🧩 RETA Core Tax Services Live Check (Login: {svc_res.duration_sec}s 🟢):"]
+                                chosen_shot = svc_res.screenshot_path
+                                for sk in ("declarations", "debts", "claims"):
+                                    sr = (svc_res.core_services or {}).get(sk) or {}
+                                    ok_flag = sr.get("ok")
+                                    ic = "🟢 OK" if ok_flag else "🔴 DOWN"
+                                    err_tail = f" — {sr.get('error')}" if not ok_flag else ""
+                                    s_lines.append(f"• {CORE_SERVICE_DEFS[sk]['label']}: {ic} ({sr.get('latency_sec', 0.0)}s){err_tail}")
+                                    if not ok_flag and sr.get("screenshot_path"):
+                                        chosen_shot = sr["screenshot_path"]
+                                send_bot_reply(
+                                    cid_t,
+                                    "\n".join(s_lines) + bf_t,
+                                    chosen_shot,
+                                    reply_to_message_id=mid_t,
+                                )
+
+                        threading.Thread(target=_bg_cmd_services, daemon=True).start()
+                    elif cmd == "/export":
+                        try:
+                            csv_bytes = build_sla_csv_bytes(state)
+                            fname = f"RETA_SLA_Report_{datetime.now().strftime('%Y%m%d_%H%M')}.csv"
+                            doc_data: dict[str, Any] = {
+                                "chat_id": chat_id,
+                                "caption": f"📑 Official TaxOps RETA SLA & Incident Excel Report ({fname}){by_footer}",
+                            }
+                            if msg_id:
+                                doc_data["reply_to_message_id"] = msg_id
+                            bot_http.post(
+                                f"https://api.telegram.org/bot{token}/sendDocument",
+                                data=doc_data,
+                                files={"document": (fname, csv_bytes, "text/csv")},
+                                timeout=25,
                             )
+                        except Exception as exp_exc:
+                            send_bot_reply(chat_id, f"❌ Export Error: {exp_exc}", reply_to_message_id=msg_id)
                     elif cmd == "/history":
                         send_bot_reply(chat_id, f"{format_history_text(state)}{by_footer}", reply_to_message_id=msg_id)
                     elif cmd == "/dashboard":
@@ -1797,6 +2087,7 @@ def start_telegram_bot_thread(
                                 "🛡️ TaxOps RETA Monitor Bot Commands:",
                                 "/status — Full status, 4-service matrix, SSL & SLA",
                                 "/services — Live check of Declarations, Debts & Claims",
+                                "/export — Download Excel/CSV SLA & Incident Report",
                                 "/check — Run live login check + screenshot now",
                                 "/history — View recent RETA outage log & durations",
                                 "/oncall [@user|all] — Set tiered primary on-call shift",
@@ -1829,6 +2120,7 @@ def dispatch_all_targets(
     sms_message: Optional[str] = None,
     include_sms: bool = True,
     tg_call_targets: Optional[list[str]] = None,
+    include_action_buttons: bool = False,
 ) -> bool:
     """Send notifications to primary TELEGRAM_CHAT_ID + any /linkgroup groups + SMS."""
     sent = dispatch_notifications(
@@ -1838,6 +2130,7 @@ def dispatch_all_targets(
         sms_message=sms_message,
         include_sms=include_sms,
         tg_call_targets=tg_call_targets,
+        include_action_buttons=include_action_buttons,
     )
     token = (os.getenv("TELEGRAM_BOT_TOKEN") or "").strip()
     if token and str_to_bool(os.getenv("TELEGRAM_ENABLED"), default=True):
@@ -1845,7 +2138,7 @@ def dispatch_all_targets(
         for extra_cid in state.get("extra_group_ids", []):
             cid_str = str(extra_cid)
             if cid_str and cid_str not in primary:
-                sent = send_telegram_to_chat(token, cid_str, message, screenshot_path, logger) or sent
+                sent = send_telegram_to_chat(token, cid_str, message, screenshot_path, logger, include_action_buttons) or sent
     return sent
 
 
@@ -1989,7 +2282,10 @@ def process_core_service_results(
         st["last_checked"] = now_str
 
         if is_ok:
-            logger.info("  🧩 الخدمة الفرعية [%s]: 🟢 سليمة (%ss)", meta["label"], st["latency_sec"])
+            if not res.get("preempted"):
+                logger.info("  🧩 الخدمة الفرعية [%s]: 🟢 سليمة (%ss)", meta["label"], st["latency_sec"])
+            else:
+                logger.info("  🧩 الخدمة الفرعية [%s]: ℹ️ تم تجاهل طرد الجلسة اليدوي (code=90)", meta["label"])
             if prev_ok is False:
                 any_transition = True
                 started_ts = st.get("started_ts")
@@ -2047,13 +2343,14 @@ def process_core_service_results(
 
             if fails == 1:
                 st["last_call_ts"] = time.time()
-                # Telegram Group + Personal WITH screenshot (NO Vonage SMS, NO Vonage Phone Call)
+                # Telegram Group + Personal WITH screenshot + One-Tap Action Buttons (NO Vonage SMS, NO Vonage Phone Call)
                 dispatch_all_targets(
                     state,
                     tg_partial_msg,
                     screenshot_path=res.get("screenshot_path"),
                     logger=logger,
                     include_sms=False,
+                    include_action_buttons=True,
                 )
                 if str_to_bool(os.getenv("TELEGRAM_CALL_ENABLED"), default=False):
                     send_telegram_voice_call(spoken_partial, logger, target_override=initial_targets)
@@ -2067,6 +2364,7 @@ def process_core_service_results(
                         screenshot_path=res.get("screenshot_path"),
                         logger=logger,
                         include_sms=False,
+                        include_action_buttons=True,
                     )
                     if str_to_bool(os.getenv("TELEGRAM_CALL_ENABLED"), default=False):
                         send_telegram_voice_call(spoken_partial, logger, target_override=None)
@@ -2256,6 +2554,7 @@ def run_monitor_loop(
                         svc_changed = process_core_service_results(state, result.core_services, logger)
 
                     maybe_check_ssl_expiry(state, logger)
+                    maybe_check_ocr_dependencies(state, result.ocr_urls, logger)
                     maybe_send_daily_digest(state, logger)
                     ping_deadman_heartbeat(logger)
                     publish_status_to_gh_pages(state, logger, force=(prev_ok is False or svc_changed or last_svc_ts == 0.0))
@@ -2315,6 +2614,7 @@ def run_monitor_loop(
                             sms_message=short_voice_sms_msg,
                             include_sms=True,
                             tg_call_targets=initial_call_targets,
+                            include_action_buttons=True,
                         )
                     else:
                         since_last_call = time.time() - float(state.get("last_escalation_call_ts") or 0.0)
@@ -2333,6 +2633,7 @@ def run_monitor_loop(
                                 screenshot_path=result.screenshot_path,
                                 logger=logger,
                                 include_sms=False,
+                                include_action_buttons=True,
                             )
                             if str_to_bool(os.getenv("TELEGRAM_CALL_ENABLED"), default=False):
                                 # Tier 2 Escalation always rings ALL configured engineers!
@@ -2409,15 +2710,15 @@ def run_outage_simulation(logger: logging.Logger, state: Optional[dict[str, Any]
     alert_msg = format_failure_alert(sim_res, 1)
     cur_state = state if state is not None else load_state()
 
-    # 1. Send Telegram message + screenshot to all configured chats & groups (NO SMS, NO Vonage Call)
-    tg_ok = send_telegram_alert(alert_msg, sim_res.screenshot_path, logger)
+    # 1. Send Telegram message + screenshot + One-Tap Action Buttons to all configured chats & groups (NO SMS, NO Vonage Call)
+    tg_ok = send_telegram_alert(alert_msg, sim_res.screenshot_path, logger, include_action_buttons=True)
     token = (os.getenv("TELEGRAM_BOT_TOKEN") or "").strip()
     if token:
         primary = set(get_configured_chat_ids())
         for extra_cid in cur_state.get("extra_group_ids", []):
             cid_str = str(extra_cid)
             if cid_str and cid_str not in primary:
-                tg_ok = send_telegram_to_chat(token, cid_str, alert_msg, sim_res.screenshot_path, logger) or tg_ok
+                tg_ok = send_telegram_to_chat(token, cid_str, alert_msg, sim_res.screenshot_path, logger, include_action_buttons=True) or tg_ok
 
     # 2. Trigger Telegram Voice Call ONLY (CallMeBot)
     tg_call_ok = send_telegram_voice_call(alert_msg, logger)
