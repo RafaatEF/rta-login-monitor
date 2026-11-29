@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import json
 import logging
@@ -75,12 +75,36 @@ def create_http_session() -> requests.Session:
 
 HTTP = create_http_session()
 
-# Coordinates calibrated for 1123x914 viewport on Flutter Web CanvasKit login form
+# Coordinates calibrated for 1123x914 viewport on Flutter Web CanvasKit
 VIEWPORT_WIDTH = 1123
 VIEWPORT_HEIGHT = 914
 PHONE_INPUT_COORDS = (560.0, 409.0)
 PASSWORD_INPUT_COORDS = (560.0, 479.0)
 LOGIN_BUTTON_COORDS = (561.5, 606.0)
+SIDEBAR_HOME_COORDS = (958.0, 128.41)
+SIDEBAR_DECLARATIONS_COORDS = (958.0, 188.25)
+SIDEBAR_DEBTS_COORDS = (958.0, 248.09)
+CARD_DEBT_UNITS_COORDS = (206.25, 274.0)
+SIDEBAR_CLAIMS_COORDS = (958.0, 307.93)
+SIDEBAR_LOGOUT_COORDS = (958.0, 726.81)
+
+CORE_SERVICE_DEFS: dict[str, dict[str, str]] = {
+    "declarations": {
+        "label": "Tax Declarations (getuserdeclarations)",
+        "spoken": "Tax Declarations Service",
+        "endpoint": "/be/retaapp/getuserdeclarations",
+    },
+    "debts": {
+        "label": "Debt Units Claims (getmydebtunitsclaims)",
+        "spoken": "Debt Units Service",
+        "endpoint": "/be/retaapp/getmydebtunitsclaims",
+    },
+    "claims": {
+        "label": "User Claims & Payments (getclaimsuser)",
+        "spoken": "User Claims Service",
+        "endpoint": "/be/retaapp/getclaimsuser",
+    },
+}
 
 
 @dataclass
@@ -98,6 +122,7 @@ class CheckResult:
     boot_sec: float = 0.0
     auth_sec: float = 0.0
     config_sec: float = 0.0
+    core_services: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 def setup_logging() -> logging.Logger:
@@ -169,6 +194,7 @@ def _run_check_with_browser(
     timeout_sec: int,
     start_time: float,
     capture_success_screenshot: bool = False,
+    check_core_services: bool = False,
 ) -> CheckResult:
     conf_state: dict[str, Any] = {"ok": False, "status": None}
     login_state: dict[str, Any] = {"received": False, "http_status": None, "body": None, "ts": None}
@@ -177,6 +203,10 @@ def _run_check_with_browser(
         "config_ok": False,
         "lookups_status": None,
         "errors": [],
+    }
+    core_api_events: dict[str, dict[str, Any]] = {
+        k: {"received": False, "http_status": None, "status_code": None, "msg": "", "ts": None}
+        for k in ("declarations", "debts", "claims")
     }
 
     def handle_request_failed(req: Request) -> None:
@@ -191,6 +221,30 @@ def _run_check_with_browser(
             login_state["body"] = {"raw": f"Request failed: {err_txt}"}
         elif endpoint in ("config", "getlookups"):
             post_login_state["errors"].append(f"{endpoint} failed ({err_txt})")
+        elif endpoint == "getuserdeclarations":
+            core_api_events["declarations"] = {"received": True, "http_status": 0, "status_code": "ERR", "msg": str(err_txt), "ts": time.monotonic()}
+        elif endpoint == "getmydebtunitsclaims":
+            core_api_events["debts"] = {"received": True, "http_status": 0, "status_code": "ERR", "msg": str(err_txt), "ts": time.monotonic()}
+        elif endpoint == "getclaimsuser":
+            core_api_events["claims"] = {"received": True, "http_status": 0, "status_code": "ERR", "msg": str(err_txt), "ts": time.monotonic()}
+
+    def _record_core_resp(key: str, resp: Response) -> None:
+        st_code = ""
+        st_msg = ""
+        try:
+            b = resp.json()
+            st_code = str(b.get("status_code", ""))
+            st_msg = str(b.get("status_message_ar") or b.get("status_message_en") or b.get("status_message") or "")
+        except Exception:
+            st_code = "INVALID_JSON"
+            st_msg = resp.text()[:200]
+        core_api_events[key] = {
+            "received": True,
+            "http_status": resp.status,
+            "status_code": st_code,
+            "msg": st_msg,
+            "ts": time.monotonic(),
+        }
 
     def handle_response(resp: Response) -> None:
         resp_url = resp.url
@@ -235,6 +289,12 @@ def _run_check_with_browser(
                             post_login_state["errors"].append(f"getlookups status_code={lk_code}")
                     except Exception:
                         pass
+            elif "/be/retaapp/getuserdeclarations" in resp_url:
+                _record_core_resp("declarations", resp)
+            elif "/be/retaapp/getmydebtunitsclaims" in resp_url:
+                _record_core_resp("debts", resp)
+            elif "/be/retaapp/getclaimsuser" in resp_url:
+                _record_core_resp("claims", resp)
         except Exception:
             pass
 
@@ -405,6 +465,75 @@ def _run_check_with_browser(
         )
 
         if is_logged_in:
+            core_results: dict[str, dict[str, Any]] = {}
+
+            if check_core_services:
+                def _probe_service(svc_key: str, click_steps: Any, wait_limit: float = 18.0) -> dict[str, Any]:
+                    for attempt in range(2):
+                        if attempt == 1:
+                            page.mouse.click(*SIDEBAR_HOME_COORDS)
+                            page.wait_for_timeout(1200)
+                        core_api_events[svc_key] = {
+                            "received": False,
+                            "http_status": None,
+                            "status_code": None,
+                            "msg": "",
+                            "ts": None,
+                        }
+                        t_s = time.monotonic()
+                        click_steps()
+                        dl = t_s + wait_limit
+                        while time.monotonic() < dl:
+                            if core_api_events[svc_key]["received"]:
+                                break
+                            page.wait_for_timeout(250)
+
+                        ev = core_api_events[svc_key]
+                        lat = round((ev["ts"] or time.monotonic()) - t_s, 2)
+                        if ev["received"] and ev["http_status"] == 200 and ev["status_code"] == "0":
+                            return {"ok": True, "latency_sec": lat, "error": "", "screenshot_path": None}
+
+                        if attempt == 0:
+                            page.wait_for_timeout(1500)
+                            continue
+
+                        # Confirmed sub-service failure -> capture screenshot of that sub-service view
+                        page.wait_for_timeout(500)
+                        ts_s = datetime.now().strftime("%Y%m%d_%H%M%S")
+                        shot_p = SCREENSHOTS_DIR / f"svc_{svc_key}_fail_{ts_s}.png"
+                        try:
+                            page.screenshot(path=str(shot_p), full_page=False)
+                            prune_old_screenshots()
+                        except Exception:
+                            shot_p = None
+
+                        if not ev["received"]:
+                            err_desc = f"Timeout ({int(wait_limit)}s) waiting for {CORE_SERVICE_DEFS[svc_key]['endpoint']}"
+                        elif ev["http_status"] != 200:
+                            err_desc = f"HTTP {ev['http_status']} ({ev['msg'] or 'Server Error'})"
+                        else:
+                            err_desc = f"status_code={ev['status_code']} ({ev['msg'] or 'Backend Error'})"
+                        return {"ok": False, "latency_sec": lat, "error": err_desc, "screenshot_path": shot_p}
+                    return {"ok": False, "latency_sec": 0.0, "error": "Unknown error", "screenshot_path": None}
+
+                # 1. getuserdeclarations (Sidebar -> الإقرار الضريبى)
+                core_results["declarations"] = _probe_service(
+                    "declarations",
+                    lambda: page.mouse.click(*SIDEBAR_DECLARATIONS_COORDS),
+                )
+                # 2. getclaimsuser (Sidebar -> مدفوعاتي)
+                core_results["claims"] = _probe_service(
+                    "claims",
+                    lambda: page.mouse.click(*SIDEBAR_CLAIMS_COORDS),
+                )
+                # 3. getmydebtunitsclaims (Sidebar -> مديونياتي -> Card مديونيات الوحدات)
+                def _trigger_debts() -> None:
+                    page.mouse.click(*SIDEBAR_DEBTS_COORDS)
+                    page.wait_for_timeout(900)
+                    page.mouse.click(*CARD_DEBT_UNITS_COORDS)
+
+                core_results["debts"] = _probe_service("debts", _trigger_debts, wait_limit=20.0)
+
             if capture_success_screenshot:
                 ts_str = datetime.now().strftime("%Y%m%d_%H%M%S")
                 screenshot_path = SCREENSHOTS_DIR / f"live_{ts_str}.png"
@@ -420,7 +549,9 @@ def _run_check_with_browser(
                 logout_btn = page.get_by_role("button", name="تسجيل خروج")
                 if logout_btn.count() > 0:
                     logout_btn.first.click(timeout=1500)
-                    page.wait_for_timeout(350)
+                else:
+                    page.mouse.click(*SIDEBAR_LOGOUT_COORDS)
+                page.wait_for_timeout(350)
             except Exception:
                 pass
 
@@ -437,6 +568,7 @@ def _run_check_with_browser(
                 boot_sec=boot_sec,
                 auth_sec=auth_sec,
                 config_sec=config_sec,
+                core_services=core_results,
             )
 
         # Capture failure screenshot before closing context
@@ -510,6 +642,7 @@ def check_rta_login(
     logger: logging.Logger,
     shared_browser: Optional[Browser] = None,
     capture_success_screenshot: bool = False,
+    check_core_services: bool = False,
 ) -> CheckResult:
     load_dotenv(ENV_PATH, override=True)
 
@@ -537,6 +670,7 @@ def check_rta_login(
                 timeout_sec,
                 start_time,
                 capture_success_screenshot=capture_success_screenshot,
+                check_core_services=check_core_services,
             )
 
         with sync_playwright() as pw:
@@ -550,6 +684,7 @@ def check_rta_login(
                     timeout_sec,
                     start_time,
                     capture_success_screenshot=capture_success_screenshot,
+                    check_core_services=check_core_services,
                 )
             finally:
                 try:
@@ -1130,6 +1265,23 @@ def default_stats() -> dict[str, Any]:
     }
 
 
+def default_services_state() -> dict[str, dict[str, Any]]:
+    return {
+        k: {
+            "label": meta["label"],
+            "endpoint": meta["endpoint"],
+            "ok": None,
+            "latency_sec": 0.0,
+            "last_checked": "",
+            "error": "",
+            "consecutive_failures": 0,
+            "started_ts": None,
+            "last_call_ts": 0.0,
+        }
+        for k, meta in CORE_SERVICE_DEFS.items()
+    }
+
+
 def load_state() -> dict[str, Any]:
     base: dict[str, Any] = {
         "consecutive_failures": 0,
@@ -1139,6 +1291,7 @@ def load_state() -> dict[str, Any]:
         "incident_acked_by": "",
         "outage_started_ts": None,
         "last_escalation_call_ts": 0.0,
+        "last_services_check_ts": 0.0,
         "mute_until_ts": 0.0,
         "primary_oncall": "all",
         "last_ok": None,
@@ -1148,6 +1301,7 @@ def load_state() -> dict[str, Any]:
         "extra_group_ids": [],
         "incidents": [],
         "latency_series": [],
+        "services": default_services_state(),
         "stats": default_stats(),
     }
     try:
@@ -1155,8 +1309,13 @@ def load_state() -> dict[str, Any]:
             loaded = json.loads(STATE_PATH.read_text(encoding="utf-8"))
             if isinstance(loaded, dict):
                 merged_stats = {**default_stats(), **(loaded.get("stats") or {})}
+                merged_svcs = default_services_state()
+                for sk, sv in (loaded.get("services") or {}).items():
+                    if sk in merged_svcs and isinstance(sv, dict):
+                        merged_svcs[sk].update(sv)
                 base.update(loaded)
                 base["stats"] = merged_stats
+                base["services"] = merged_svcs
     except Exception:
         pass
     return base
@@ -1187,6 +1346,16 @@ def publish_status_to_gh_pages(state: dict[str, Any], logger: logging.Logger, fo
     uptime_pct = round((w_ok / w_checks) * 100, 2) if w_checks > 0 else 100.0
     avg_sec = round(float(stats.get("window_duration_sum", 0.0)) / w_ok, 2) if w_ok > 0 else 0.0
 
+    public_svcs = {}
+    for sk, sv in (state.get("services") or {}).items():
+        public_svcs[sk] = {
+            "label": sv.get("label"),
+            "endpoint": sv.get("endpoint"),
+            "ok": sv.get("ok"),
+            "latency_sec": sv.get("latency_sec", 0.0),
+            "last_checked": sv.get("last_checked", ""),
+        }
+
     public_payload = {
         "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "last_ok": state.get("last_ok"),
@@ -1201,6 +1370,7 @@ def publish_status_to_gh_pages(state: dict[str, Any], logger: logging.Logger, fo
         "max_duration_sec": float(stats.get("window_max_sec", 0.0)),
         "ssl_days_left": stats.get("ssl_days_left"),
         "ssl_expires_at": stats.get("ssl_expires_at"),
+        "services": public_svcs,
         "latency_series": (state.get("latency_series") or [])[-90:],
         "incidents": (state.get("incidents") or [])[-20:],
     }
@@ -1273,16 +1443,24 @@ def build_status_report_text(state: dict[str, Any], header: str = "📊 RETA Por
 
     lines = [
         header,
-        f"• Current Status: {status_str}",
-        f"• Uptime (Window): {uptime_pct}%",
-        f"• Checks: {w_checks} | Outages: {w_outages}",
-        f"• Login Speed: Last {last_dur}s | Avg {avg_sec}s | Max {w_max}s",
+        f"• Login & Config: {status_str} ({last_dur}s | Avg {avg_sec}s)",
         (
             f"• Step Breakdown: 🌐 Boot {stats.get('last_boot_sec', 0.0)}s | "
             f"🔐 Auth {stats.get('last_auth_sec', 0.0)}s | "
             f"📎 Config/Home {stats.get('last_config_sec', 0.0)}s"
         ),
     ]
+    svcs_map = state.get("services") or {}
+    if svcs_map:
+        lines.append("🧩 Core Tax Services (3m cycle):")
+        for sk in ("declarations", "debts", "claims"):
+            sv = svcs_map.get(sk) or {}
+            s_ok = sv.get("ok")
+            icon = "🟢" if s_ok is True else ("🔴" if s_ok is False else "⏳")
+            lat_txt = f"{sv.get('latency_sec', 0.0)}s" if s_ok is not None else "Pending"
+            short_lbl = CORE_SERVICE_DEFS[sk]["label"].split(" (")[0]
+            lines.append(f"  {icon} {short_lbl}: {lat_txt}")
+    lines.append(f"• Uptime (Window): {uptime_pct}% ({w_checks} checks | {w_outages} outages)")
     oncall_val = state.get("primary_oncall") or "all"
     lines.append(f"• Voice On-Call: {'All Team Members' if oncall_val == 'all' else f'{oncall_val} (Primary -> All)'}")
     ssl_days = stats.get("ssl_days_left")
@@ -1470,6 +1648,42 @@ def start_telegram_bot_thread(
                         else:
                             cap = f"❌ RETA Live Check FAILED ({live_res.duration_sec}s)\nReason: {live_res.reason}{b_line}{by_footer}"
                         send_bot_reply(chat_id, cap, live_res.screenshot_path, reply_to_message_id=msg_id)
+                    elif cmd == "/services":
+                        send_bot_reply(
+                            chat_id,
+                            f"⏳ Testing Login + all 3 Core Tax Services (Declarations, Debts, Claims)...{by_footer}",
+                            reply_to_message_id=msg_id,
+                        )
+                        svc_res = check_rta_login(
+                            logger,
+                            shared_browser=None,
+                            capture_success_screenshot=True,
+                            check_core_services=True,
+                        )
+                        if not svc_res.success:
+                            send_bot_reply(
+                                chat_id,
+                                f"❌ Login Failed before Core Services ({svc_res.duration_sec}s)\nReason: {svc_res.reason}{by_footer}",
+                                svc_res.screenshot_path,
+                                reply_to_message_id=msg_id,
+                            )
+                        else:
+                            s_lines = [f"🧩 RETA Core Tax Services Live Check (Login: {svc_res.duration_sec}s 🟢):"]
+                            chosen_shot = svc_res.screenshot_path
+                            for sk in ("declarations", "debts", "claims"):
+                                sr = (svc_res.core_services or {}).get(sk) or {}
+                                ok_flag = sr.get("ok")
+                                ic = "🟢 OK" if ok_flag else "🔴 DOWN"
+                                err_tail = f" — {sr.get('error')}" if not ok_flag else ""
+                                s_lines.append(f"• {CORE_SERVICE_DEFS[sk]['label']}: {ic} ({sr.get('latency_sec', 0.0)}s){err_tail}")
+                                if not ok_flag and sr.get("screenshot_path"):
+                                    chosen_shot = sr["screenshot_path"]
+                            send_bot_reply(
+                                chat_id,
+                                "\n".join(s_lines) + by_footer,
+                                chosen_shot,
+                                reply_to_message_id=msg_id,
+                            )
                     elif cmd == "/history":
                         send_bot_reply(chat_id, f"{format_history_text(state)}{by_footer}", reply_to_message_id=msg_id)
                     elif cmd == "/dashboard":
@@ -1577,7 +1791,8 @@ def start_telegram_bot_thread(
                         help_text = "\n".join(
                             [
                                 "🛡️ TaxOps RETA Monitor Bot Commands:",
-                                "/status — Current status, breakdown, SSL & uptime %",
+                                "/status — Full status, 4-service matrix, SSL & SLA",
+                                "/services — Live check of Declarations, Debts & Claims",
                                 "/check — Run live login check + screenshot now",
                                 "/history — View recent RETA outage log & durations",
                                 "/oncall [@user|all] — Set tiered primary on-call shift",
@@ -1738,10 +1953,129 @@ def acquire_single_instance_lock(logger: logging.Logger) -> Optional[Any]:
     return lock_file
 
 
+def process_core_service_results(
+    state: dict[str, Any],
+    core_results: dict[str, dict[str, Any]],
+    logger: logging.Logger,
+) -> bool:
+    """
+    Evaluate per-service results (Declarations, Debts, Claims).
+    Partial sub-service outages alert Telegram Group/Chat (+ screenshot) & ring Telegram Voice Call ONLY
+    (strictly EXCLUDING Vonage SMS & Vonage Phone Call to preserve balance).
+    Returns True if any service state changed (up <-> down).
+    """
+    if not core_results:
+        return False
+
+    svcs_state = state.setdefault("services", default_services_state())
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    escalation_interval = int((os.getenv("ESCALATION_INTERVAL_SECONDS") or "180").strip() or "180")
+    primary_oc = (state.get("primary_oncall") or "all").strip()
+    initial_targets = None if primary_oc.lower() == "all" else [primary_oc]
+    any_transition = False
+
+    for sk, res in core_results.items():
+        if sk not in CORE_SERVICE_DEFS:
+            continue
+        meta = CORE_SERVICE_DEFS[sk]
+        st = svcs_state.setdefault(sk, default_services_state()[sk])
+        prev_ok = st.get("ok")
+        is_ok = bool(res.get("ok"))
+        st["latency_sec"] = float(res.get("latency_sec") or 0.0)
+        st["last_checked"] = now_str
+
+        if is_ok:
+            logger.info("  🧩 الخدمة الفرعية [%s]: 🟢 سليمة (%ss)", meta["label"], st["latency_sec"])
+            if prev_ok is False:
+                any_transition = True
+                started_ts = st.get("started_ts")
+                down_dur = format_human_duration(time.time() - float(started_ts)) if started_ts else ""
+                # Close matching open incident if any
+                for inc in reversed(state.get("incidents") or []):
+                    if inc.get("ended_at") is None and meta["endpoint"] in (inc.get("layer") or ""):
+                        inc["ended_at"] = now_str
+                        inc["duration_str"] = down_dur or "Recovered"
+                        break
+                if not is_alerts_muted(state):
+                    rec_txt = f"Dear TaxOps Team, RETA {meta['label']} is Back Up (OK)"
+                    if down_dur:
+                        rec_txt += f"\n⏱️ Service Downtime: {down_dur}"
+                    dispatch_all_targets(state, rec_txt, screenshot_path=None, logger=logger, include_sms=False)
+
+            st["ok"] = True
+            st["error"] = ""
+            st["consecutive_failures"] = 0
+            st["started_ts"] = None
+            st["last_call_ts"] = 0.0
+        else:
+            fails = int(st.get("consecutive_failures") or 0) + 1
+            st["ok"] = False
+            st["error"] = str(res.get("error") or "Service Error")
+            st["consecutive_failures"] = fails
+            logger.error("  🧩 الخدمة الفرعية [%s]: 🔴 عطل (#%d) — %s", meta["label"], fails, st["error"])
+
+            if fails == 1:
+                any_transition = True
+                st["started_ts"] = time.time()
+                incidents = state.setdefault("incidents", [])
+                incidents.append(
+                    {
+                        "started_at": now_str,
+                        "ended_at": None,
+                        "duration_str": "Ongoing 🔴",
+                        "layer": f"🧩 Partial: {meta['label']}",
+                        "acked_by": "",
+                    }
+                )
+                if len(incidents) > 20:
+                    state["incidents"] = incidents[-20:]
+
+            if is_alerts_muted(state) or state.get("incident_acked"):
+                continue
+
+            spoken_partial = f"Dear TaxOps Team, Partial Outage, RETA {meta['spoken']} is Down Please Check"
+            tg_partial_msg = (
+                f"Dear TaxOps Team, Partial Outage: RETA {meta['label']} is DOWN Please Check\n"
+                f"🔍 Endpoint: {meta['endpoint']}\n"
+                f"❌ Error: {st['error']}\n"
+                "💡 Send /ack once handled to pause repeat calls."
+            )
+
+            if fails == 1:
+                st["last_call_ts"] = time.time()
+                # Telegram Group + Personal WITH screenshot (NO Vonage SMS, NO Vonage Phone Call)
+                dispatch_all_targets(
+                    state,
+                    tg_partial_msg,
+                    screenshot_path=res.get("screenshot_path"),
+                    logger=logger,
+                    include_sms=False,
+                )
+                if str_to_bool(os.getenv("TELEGRAM_CALL_ENABLED"), default=False):
+                    send_telegram_voice_call(spoken_partial, logger, target_override=initial_targets)
+            else:
+                since_call = time.time() - float(st.get("last_call_ts") or 0.0)
+                if since_call >= escalation_interval:
+                    st["last_call_ts"] = time.time()
+                    dispatch_all_targets(
+                        state,
+                        f"{tg_partial_msg}\n🚨 Unacknowledged — Escalating Telegram Voice Call to ALL TaxOps!",
+                        screenshot_path=res.get("screenshot_path"),
+                        logger=logger,
+                        include_sms=False,
+                    )
+                    if str_to_bool(os.getenv("TELEGRAM_CALL_ENABLED"), default=False):
+                        send_telegram_voice_call(spoken_partial, logger, target_override=None)
+
+    save_state_obj(state)
+    return any_transition
+
+
 def run_monitor_loop(
     logger: logging.Logger,
     once: bool = False,
     max_duration_sec: Optional[int] = None,
+    force_services_check: bool = False,
 ) -> int:
     lock_handle = None
     if not once:
@@ -1785,8 +2119,23 @@ def run_monitor_loop(
                         logger.warning("تعذر فتح المتصفح المشترك، سيتم المحاولة الفردية: %s", exc)
                         shared_browser = None
 
-                logger.info("بدء فحص تسجيل الدخول على %s ...", os.getenv("RTA_URL", "https://services.rta.gov.eg/"))
-                result = check_rta_login(logger, shared_browser=shared_browser)
+                services_interval = int((os.getenv("SERVICES_CHECK_INTERVAL_SECONDS") or "180").strip() or "180")
+                last_svc_ts = float(state.get("last_services_check_ts") or 0.0)
+                due_for_services = (
+                    force_services_check
+                    or ((time.time() - last_svc_ts) >= services_interval)
+                )
+
+                logger.info(
+                    "بدء فحص تسجيل الدخول على %s %s...",
+                    os.getenv("RTA_URL", "https://services.rta.gov.eg/"),
+                    "(شامل الخدمات الـ 3 الأساسية)" if due_for_services else "(فحص سريع)",
+                )
+                result = check_rta_login(
+                    logger,
+                    shared_browser=shared_browser,
+                    check_core_services=due_for_services,
+                )
 
                 # Feature 1: Instant Confirmation Retry on first failure to eliminate false alarms
                 consecutive_failures = int(state.get("consecutive_failures", 0))
@@ -1897,10 +2246,15 @@ def run_monitor_loop(
                     save_state_obj(state)
                     last_exit_code = 0
 
+                    svc_changed = False
+                    if due_for_services and result.core_services:
+                        state["last_services_check_ts"] = time.time()
+                        svc_changed = process_core_service_results(state, result.core_services, logger)
+
                     maybe_check_ssl_expiry(state, logger)
                     maybe_send_daily_digest(state, logger)
                     ping_deadman_heartbeat(logger)
-                    publish_status_to_gh_pages(state, logger, force=(prev_ok is False))
+                    publish_status_to_gh_pages(state, logger, force=(prev_ok is False or svc_changed or last_svc_ts == 0.0))
 
                     if once:
                         break
@@ -2074,6 +2428,7 @@ def run_outage_simulation(logger: logging.Logger, state: Optional[dict[str, Any]
 def main() -> int:
     parser = argparse.ArgumentParser(description="RTA Portal Enterprise Login Health Monitor & Alert Tool")
     parser.add_argument("--once", action="store_true", help="تشغيل فحص واحد فقط ثم الخروج")
+    parser.add_argument("--check-services", action="store_true", help="فحص الخدمات الـ 3 الداخلية مع الفحص")
     parser.add_argument(
         "--duration",
         type=int,
@@ -2098,7 +2453,12 @@ def main() -> int:
     if args.test_alert:
         return send_test_notification(logger)
 
-    return run_monitor_loop(logger, once=args.once, max_duration_sec=args.duration)
+    return run_monitor_loop(
+        logger,
+        once=args.once,
+        max_duration_sec=args.duration,
+        force_services_check=args.check_services,
+    )
 
 
 if __name__ == "__main__":
