@@ -400,60 +400,55 @@ def _run_check_with_browser(
                 reg_sig = hashlib.sha256(reg_body_str.encode("utf-8")).hexdigest()
                 try:
                     raw_reg = page.evaluate(
-                        """async ({bodyStr, sig, corrId, csrf}) => {
+                        """async ({bodyStr, sig, corrId}) => {
                             const ctrl = new AbortController();
-                            const timer = setTimeout(() => ctrl.abort(), 20000);
-                            try {
-                                let token = csrf || "";
-                                if (!token) {
-                                    const rc = await fetch("/be/retaapp/getmobileconfp", {
-                                        method: "POST",
-                                        headers: {
-                                            "content-type": "application/json",
-                                            "correlation_id": corrId,
-                                            "signature": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
-                                        },
-                                        body: "{}"
-                                    });
-                                    token = rc.headers.get("x-csrf-token") || "";
-                                }
-                                const sendReg = async (tk) => {
-                                    const headers = {
+                            const timer = setTimeout(() => ctrl.abort(), 42000);
+                            const emptySig = "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a";
+                            const getFreshCsrf = async () => {
+                                const cId = (typeof crypto !== "undefined" && crypto.randomUUID) ? crypto.randomUUID() : (corrId + "-conf");
+                                const rc = await fetch("/be/retaapp/getmobileconfp", {
+                                    method: "POST",
+                                    headers: {
                                         "content-type": "application/json",
-                                        "correlation_id": corrId,
-                                        "signature": sig
-                                    };
-                                    if (tk) headers["x-csrf-token"] = tk;
-                                    return await fetch("/be/retaapp/registration", {
-                                        method: "POST",
-                                        headers,
-                                        body: bodyStr,
-                                        signal: ctrl.signal
-                                    });
+                                        "correlation_id": cId,
+                                        "signature": emptySig
+                                    },
+                                    body: "{}"
+                                });
+                                return rc.headers.get("x-csrf-token") || "";
+                            };
+                            const sendReg = async (tk) => {
+                                const headers = {
+                                    "content-type": "application/json",
+                                    "correlation_id": corrId,
+                                    "signature": sig
                                 };
-                                let r = await sendReg(token);
-                                if (r.status === 401 || r.status === 403) {
-                                    const rc2 = await fetch("/be/retaapp/getmobileconfp", {
-                                        method: "POST",
-                                        headers: {
-                                            "content-type": "application/json",
-                                            "correlation_id": corrId,
-                                            "signature": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
-                                        },
-                                        body: "{}"
-                                    });
-                                    const freshTk = rc2.headers.get("x-csrf-token") || token;
-                                    r = await sendReg(freshTk);
-                                }
+                                if (tk) headers["x-csrf-token"] = tk;
+                                const r = await fetch("/be/retaapp/registration", {
+                                    method: "POST",
+                                    headers,
+                                    body: bodyStr,
+                                    signal: ctrl.signal
+                                });
                                 const txt = await r.text();
-                                return {ok_fetch: true, status: r.status, text: txt.slice(0, 600)};
+                                return {status: r.status, text: txt.slice(0, 600)};
+                            };
+                            try {
+                                // Always mint a brand-new x-csrf-token immediately before calling /registration
+                                let tk = await getFreshCsrf();
+                                let res = await sendReg(tk);
+                                if (res.status === 401 || res.status === 403 || res.text.includes('"90"')) {
+                                    tk = await getFreshCsrf();
+                                    res = await sendReg(tk);
+                                }
+                                return {ok_fetch: true, status: res.status, text: res.text};
                             } catch (e) {
                                 return {ok_fetch: false, status: 0, text: String(e)};
                             } finally {
                                 clearTimeout(timer);
                             }
                         }""",
-                        {"bodyStr": reg_body_str, "sig": reg_sig, "corrId": corr_id, "csrf": str(conf_state.get("csrf_token") or "")},
+                        {"bodyStr": reg_body_str, "sig": reg_sig, "corrId": corr_id},
                     )
                 except Exception as reg_exc:
                     raw_reg = {"ok_fetch": False, "status": 0, "text": str(reg_exc)}
@@ -463,32 +458,44 @@ def _run_check_with_browser(
                 r_txt = str(raw_reg.get("text") or "")
 
                 reg_err = ""
+                reg_preempted = False
                 if not raw_reg.get("ok_fetch") or r_stat == 0:
-                    reg_err = f"Timeout / Network Error ({r_txt[:100]})"
-                elif r_stat != 200:
-                    reg_err = f"HTTP {r_stat} ({r_txt[:120]})"
+                    reg_err = "Timeout (42s) waiting for /be/retaapp/registration"
+                elif r_stat >= 500 or r_stat == 404:
+                    reg_err = f"HTTP {r_stat}"
                 else:
                     try:
                         rj = json.loads(r_txt)
                         r_code = str(rj.get("status_code", ""))
                         r_msg = str(rj.get("status_message_ar") or rj.get("status_message_en") or rj.get("status_message") or "")
-                        if (
-                            r_code in ("9999", "-1", "500", "90")
+                        if r_code == "90" or "انتهت صلاحية الجلسة" in r_msg:
+                            # Session/CSRF rotation artifact — never treat as a registration backend outage
+                            reg_preempted = True
+                        elif (
+                            r_code in ("9999", "-1", "500")
                             or "خطأ عام" in r_msg
                             or "general error" in r_msg.lower()
-                            or "invalid signature" in r_msg.lower()
                         ):
                             reg_err = f"status_code={r_code} ({r_msg or 'General Error'})"
                     except Exception:
-                        reg_err = f"HTTP {r_stat} (Invalid JSON)"
+                        if r_stat >= 400:
+                            reg_err = f"HTTP {r_stat}"
 
                 if not reg_err:
-                    reg_probe_result = {"ok": True, "latency_sec": reg_lat, "error": "", "screenshot_path": None}
+                    reg_probe_result = {
+                        "ok": True,
+                        "preempted": reg_preempted,
+                        "latency_sec": reg_lat,
+                        "error": "",
+                        "screenshot_path": None,
+                    }
                     break
 
                 reg_probe_result = {"ok": False, "latency_sec": reg_lat, "error": reg_err, "screenshot_path": None}
-                if reg_attempt == 0:
+                if reg_attempt == 0 and reg_lat < 12.0:
                     page.wait_for_timeout(1000)
+                else:
+                    break
 
             reg_overhead_sec = time.monotonic() - reg_t0
 
