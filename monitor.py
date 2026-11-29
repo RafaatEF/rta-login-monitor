@@ -74,6 +74,9 @@ def create_http_session() -> requests.Session:
 
 
 HTTP = create_http_session()
+# Mutex ensuring the 30s background loop and on-demand /check or /services never log in simultaneously
+# on the same RETA account (which would invalidate the other thread's token with status_code=90).
+ACCOUNT_SESSION_LOCK = threading.Lock()
 
 # Coordinates calibrated for 1123x914 viewport on Flutter Web CanvasKit
 VIEWPORT_WIDTH = 1123
@@ -659,25 +662,12 @@ def check_rta_login(
             duration_sec=0.0,
         )
 
-    start_time = time.monotonic()
-    try:
-        if shared_browser is not None and shared_browser.is_connected():
-            return _run_check_with_browser(
-                shared_browser,
-                url,
-                username,
-                password,
-                timeout_sec,
-                start_time,
-                capture_success_screenshot=capture_success_screenshot,
-                check_core_services=check_core_services,
-            )
-
-        with sync_playwright() as pw:
-            browser = launch_browser(pw, headless=headless, logger=logger)
-            try:
+    with ACCOUNT_SESSION_LOCK:
+        start_time = time.monotonic()
+        try:
+            if shared_browser is not None and shared_browser.is_connected():
                 return _run_check_with_browser(
-                    browser,
+                    shared_browser,
                     url,
                     username,
                     password,
@@ -686,17 +676,31 @@ def check_rta_login(
                     capture_success_screenshot=capture_success_screenshot,
                     check_core_services=check_core_services,
                 )
-            finally:
+
+            with sync_playwright() as pw:
+                browser = launch_browser(pw, headless=headless, logger=logger)
                 try:
-                    browser.close()
-                except Exception:
-                    pass
-    except Exception as exc:
-        return CheckResult(
-            success=False,
-            reason=f"خطأ أثناء تشغيل المتصفح أو الاتصال بالموقع: {exc}",
-            duration_sec=round(time.monotonic() - start_time, 2),
-        )
+                    return _run_check_with_browser(
+                        browser,
+                        url,
+                        username,
+                        password,
+                        timeout_sec,
+                        start_time,
+                        capture_success_screenshot=capture_success_screenshot,
+                        check_core_services=check_core_services,
+                    )
+                finally:
+                    try:
+                        browser.close()
+                    except Exception:
+                        pass
+        except Exception as exc:
+            return CheckResult(
+                success=False,
+                reason=f"خطأ أثناء تشغيل المتصفح أو الاتصال بالموقع: {exc}",
+                duration_sec=round(time.monotonic() - start_time, 2),
+            )
 
 
 def get_configured_chat_ids() -> list[str]:
