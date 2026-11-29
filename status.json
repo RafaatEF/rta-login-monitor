@@ -1,17 +1,17 @@
 {
-  "updated_at": "2026-11-29 12:59:54",
+  "updated_at": "2026-11-29 13:05:07",
   "last_ok": true,
   "incident_acked": false,
   "incident_acked_by": "",
   "mute_until_ts": 0.0,
   "uptime_pct": 100.0,
-  "total_checks": 293,
+  "total_checks": 299,
   "outages": 0,
-  "last_duration_sec": 18.16,
-  "last_boot_sec": 11.17,
-  "last_auth_sec": 1.78,
-  "last_config_sec": 3.7,
-  "avg_duration_sec": 23.79,
+  "last_duration_sec": 19.2,
+  "last_boot_sec": 11.37,
+  "last_auth_sec": 2.15,
+  "last_config_sec": 4.03,
+  "avg_duration_sec": 23.86,
   "max_duration_sec": 62.62,
   "ssl_days_left": 173,
   "ssl_expires_at": "2027-05-20",
@@ -22,8 +22,8 @@
       "label": "Tax Declarations (getuserdeclarations)",
       "endpoint": "/be/retaapp/getuserdeclarations",
       "ok": true,
-      "latency_sec": 0.71,
-      "last_checked": "2026-11-29 12:59:46",
+      "latency_sec": 0.9,
+      "last_checked": "2026-11-29 13:05:03",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -33,8 +33,8 @@
       "label": "Debt Units Claims (getmydebtunitsclaims)",
       "endpoint": "/be/retaapp/getmydebtunitsclaims",
       "ok": true,
-      "latency_sec": 2.07,
-      "last_checked": "2026-11-29 12:59:46",
+      "latency_sec": 2.09,
+      "last_checked": "2026-11-29 13:05:03",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -44,8 +44,8 @@
       "label": "User Claims & Payments (getclaimsuser)",
       "endpoint": "/be/retaapp/getclaimsuser",
       "ok": true,
-      "latency_sec": 6.92,
-      "last_checked": "2026-11-29 12:59:46",
+      "latency_sec": 4.31,
+      "last_checked": "2026-11-29 13:05:03",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -55,63 +55,15 @@
       "label": "Citizen Registration (registration)",
       "endpoint": "/be/retaapp/registration",
       "ok": false,
-      "latency_sec": 0.39,
-      "last_checked": "2026-11-29 12:59:46",
+      "latency_sec": 0.34,
+      "last_checked": "2026-11-29 13:05:03",
       "error": "status_code=90 (انتهت صلاحية الجلسة)",
       "acked": false,
       "acked_by": "",
-      "consecutive_failures": 4
+      "consecutive_failures": 5
     }
   },
   "latency_series": [
-    {
-      "t": "11:23:51",
-      "ok": true,
-      "total": 22.68,
-      "boot": 8.42,
-      "auth": 5.89,
-      "config": 5.07
-    },
-    {
-      "t": "11:25:34",
-      "ok": true,
-      "total": 22.71,
-      "boot": 8.44,
-      "auth": 5.49,
-      "config": 5.45
-    },
-    {
-      "t": "11:27:20",
-      "ok": true,
-      "total": 24.32,
-      "boot": 8.48,
-      "auth": 6.78,
-      "config": 5.76
-    },
-    {
-      "t": "11:28:33",
-      "ok": true,
-      "total": 26.09,
-      "boot": 10.03,
-      "auth": 7.28,
-      "config": 5.48
-    },
-    {
-      "t": "11:28:58",
-      "ok": true,
-      "total": 21.41,
-      "boot": 8.43,
-      "auth": 6.08,
-      "config": 5.37
-    },
-    {
-      "t": "11:30:42",
-      "ok": true,
-      "total": 21.55,
-      "boot": 8.87,
-      "auth": 5.85,
-      "config": 5.27
-    },
     {
       "t": "11:31:09",
       "ok": true,
@@ -783,6 +735,54 @@
       "boot": 11.17,
       "auth": 1.78,
       "config": 3.7
+    },
+    {
+      "t": "13:00:49",
+      "ok": true,
+      "total": 50.63,
+      "boot": 44.14,
+      "auth": 1.72,
+      "config": 3.37
+    },
+    {
+      "t": "13:01:35",
+      "ok": true,
+      "total": 14.23,
+      "boot": 8.13,
+      "auth": 1.56,
+      "config": 3.15
+    },
+    {
+      "t": "13:01:53",
+      "ok": true,
+      "total": 14.93,
+      "boot": 8.34,
+      "auth": 1.97,
+      "config": 3.34
+    },
+    {
+      "t": "13:02:23",
+      "ok": true,
+      "total": 14.78,
+      "boot": 8.09,
+      "auth": 1.84,
+      "config": 3.46
+    },
+    {
+      "t": "13:03:30",
+      "ok": true,
+      "total": 51.45,
+      "boot": 44.51,
+      "auth": 1.68,
+      "config": 3.85
+    },
+    {
+      "t": "13:05:03",
+      "ok": true,
+      "total": 19.2,
+      "boot": 11.37,
+      "auth": 2.15,
+      "config": 4.03
     }
   ],
   "incidents": [
