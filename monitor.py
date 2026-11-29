@@ -33,9 +33,6 @@ from urllib.parse import quote_plus, urlparse
 import uuid
 
 import base64
-from cryptography import x509
-from cryptography.hazmat.primitives.asymmetric import padding as rsa_padding
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 import jwt
 
 from dotenv import load_dotenv, set_key
@@ -111,11 +108,6 @@ CORE_SERVICE_DEFS: dict[str, dict[str, str]] = {
         "label": "User Claims & Payments (getclaimsuser)",
         "spoken": "User Claims Service",
         "endpoint": "/be/retaapp/getclaimsuser",
-    },
-    "registration": {
-        "label": "Citizen Registration (registration)",
-        "spoken": "Citizen Registration Service",
-        "endpoint": "/be/retaapp/registration",
     },
 }
 
@@ -198,168 +190,6 @@ def launch_browser(pw: Playwright, headless: bool, logger: logging.Logger) -> Br
     raise RuntimeError(
         "لم يتم العثور على متصفح Chrome أو Edge أو Chromium. شغّل: python -m playwright install chromium"
     )
-
-
-_RETA_PK_AES_KEY = b"39eazozo-4m78-7b09-ku96-1f5loka5"
-
-
-def _encrypt_reta_password(pk_b64: str, plaintext_pw: str) -> str:
-    """Decrypt RETA X.509 certificate from getmobileconfp and RSA-PKCS1v15 encrypt password."""
-    raw_pk = base64.b64decode(pk_b64.strip())
-    pem_bytes = AESGCM(_RETA_PK_AES_KEY).decrypt(raw_pk[:12], raw_pk[12:], None)
-    der_cert = base64.b64decode(pem_bytes.decode("utf-8", errors="ignore").strip()[:1164])
-    pub_key = x509.load_der_x509_certificate(der_cert).public_key()
-    return base64.b64encode(pub_key.encrypt(plaintext_pw.encode("utf-8"), rsa_padding.PKCS1v15())).decode("ascii")
-
-
-def _probe_registration_browser(
-    browser: Browser,
-    url: str,
-    username: str,
-    logger: Optional[logging.Logger] = None,
-) -> dict[str, Any]:
-    """
-    Isolated Playwright probe for /be/retaapp/registration:
-    1. Opens /login in a fresh Chromium context so F5 ASM & getmobileconfp succeed natively on Ubuntu & Windows.
-    2. Reuses the exact untouched pk & x-csrf-token from Flutter's initial getmobileconfp (zero 2nd getmobileconfp call).
-    3. RSA-encrypts a test password using the X.509 cert and sends POST /be/retaapp/registration via XHR.
-    """
-    base_url = url.rstrip("/")
-    reg_ctx = browser.new_context(
-        viewport={"width": VIEWPORT_WIDTH, "height": VIEWPORT_HEIGHT},
-        device_scale_factor=1,
-        locale="ar-EG",
-        timezone_id="Africa/Cairo",
-    )
-    try:
-        reg_page = reg_ctx.new_page()
-        boot = {"pk": "", "csrf": ""}
-
-        def _on_boot_resp(r_ev: Response) -> None:
-            if "/be/retaapp/getmobileconfp" in r_ev.url and r_ev.status == 200:
-                try:
-                    j_b = r_ev.json()
-                    if j_b.get("pk"):
-                        boot["pk"] = str(j_b["pk"])
-                        boot["csrf"] = r_ev.headers.get("x-csrf-token", "")
-                except Exception:
-                    pass
-
-        reg_page.on("response", _on_boot_resp)
-        reg_page.goto(f"{base_url}/", wait_until="domcontentloaded", timeout=30000)
-        for _ in range(95):
-            if "/login" in reg_page.url and boot["pk"]:
-                break
-            reg_page.wait_for_timeout(300)
-
-        if not boot["pk"]:
-            return {"ok": False, "latency_sec": 0.0, "error": "getmobileconfp missing pk on /login", "screenshot_path": None}
-
-        enc_pw = _encrypt_reta_password(boot["pk"], "HealthCheck@2026")
-        corr_id = str(uuid.uuid1())
-        payload = {
-            "correlation_id": corr_id,
-            "countrycode": "eg",
-            "dialcode": "+20",
-            "firstname": "فحص",
-            "restname": "النظام الآلي",
-            "nationality": "1",
-            "nationalid": "29001010100000",
-            "nationalidattachment": "",
-            "passportno": "",
-            "passportnoattachment": "",
-            "mobile_no": username,
-            "birthdate": "1990-01-01",
-            "birthplace": "1",
-            "otherbirthplace": "",
-            "gender": "1",
-            "email": "healthcheck@rta.gov.eg",
-            "password": enc_pw,
-            "confirmpassword": enc_pw,
-        }
-        b_str = json.dumps(payload, ensure_ascii=False)
-        sig = hashlib.sha256(b_str.encode("utf-8")).hexdigest()
-        t0 = time.monotonic()
-        raw_res = reg_page.evaluate(
-            """async ({corrId, csrf, bodyStr, sig}) => new Promise((resolve) => {
-                const xhr = new XMLHttpRequest();
-                xhr.open("POST", window.location.origin + "/be/retaapp/registration", true);
-                xhr.timeout = 45000;
-                xhr.setRequestHeader("content-type", "application/json");
-                xhr.setRequestHeader("correlation_id", corrId);
-                xhr.setRequestHeader("signature", sig);
-                if (csrf) xhr.setRequestHeader("x-csrf-token", csrf);
-                xhr.onload = () => resolve({ok: true, status: xhr.status, text: (xhr.responseText || "").slice(0, 600)});
-                xhr.onerror = () => resolve({ok: false, status: 0, text: "XHR Network Error"});
-                xhr.ontimeout = () => resolve({ok: false, status: 0, text: "XHR Timeout"});
-                xhr.send(bodyStr);
-            })""",
-            {"corrId": corr_id, "csrf": boot["csrf"], "bodyStr": b_str, "sig": sig},
-        )
-        lat = round(time.monotonic() - t0, 2)
-        r_stat = int(raw_res.get("status") or 0)
-        r_txt = str(raw_res.get("text") or "")
-        if logger is not None:
-            logger.info("  🔎 [registration probe] status=%d lat=%ss resp=%s", r_stat, lat, r_txt[:180])
-
-        err_msg = ""
-        if not raw_res.get("ok") or r_stat == 0:
-            err_msg = "Timeout (45s) waiting for /be/retaapp/registration"
-        elif r_stat != 200:
-            err_msg = f"HTTP {r_stat}"
-        else:
-            try:
-                rj = json.loads(r_txt)
-                r_code = str(rj.get("status_code", ""))
-                r_msg = str(rj.get("status_message_ar") or rj.get("status_message_en") or rj.get("status_message") or "")
-                if (
-                    r_code in ("9999", "-1", "500", "90")
-                    or r_code.upper().startswith("SYS_")
-                    or "خطأ عام" in r_msg
-                    or "خطأ فني" in r_msg
-                    or "general error" in r_msg.lower()
-                    or "technical error" in r_msg.lower()
-                ):
-                    err_msg = f"status_code={r_code} ({r_msg or 'General Error'})"
-            except Exception:
-                err_msg = f"HTTP {r_stat} (Invalid JSON)"
-
-        if not err_msg:
-            return {"ok": True, "latency_sec": lat, "error": "", "screenshot_path": None}
-
-        shot_path = None
-        try:
-            reg_btn_el = reg_page.get_by_text("إنشاء حساب جديد")
-            if reg_btn_el.count() > 0:
-                reg_btn_el.first.click(timeout=2000)
-                reg_page.wait_for_timeout(1500)
-            else:
-                reg_page.goto(f"{base_url}/registerationPage", wait_until="domcontentloaded", timeout=15000)
-                reg_page.wait_for_timeout(2000)
-            reg_page.evaluate(
-                """(errTxt) => {
-                    const box = document.createElement('div');
-                    box.style.cssText = 'position:fixed;bottom:24px;left:50%;transform:translateX(-50%);z-index:999999;background:rgba(127,29,29,0.95);color:#fff;border:2px solid #ef4444;border-radius:12px;padding:14px 22px;font-family:sans-serif;font-size:15px;font-weight:700;box-shadow:0 8px 24px rgba(0,0,0,0.45);direction:ltr;text-align:center;';
-                    box.textContent = '🔴 POST /be/retaapp/registration — ' + errTxt;
-                    document.body.appendChild(box);
-                }""",
-                err_msg,
-            )
-            ts_reg = datetime.now().strftime("%Y%m%d_%H%M%S")
-            shot_p = SCREENSHOTS_DIR / f"svc_registration_fail_{ts_reg}.png"
-            reg_page.screenshot(path=str(shot_p), full_page=False)
-            prune_old_screenshots()
-            shot_path = shot_p
-        except Exception:
-            pass
-        return {"ok": False, "latency_sec": lat, "error": err_msg, "screenshot_path": shot_path}
-    except Exception as exc:
-        return {"ok": False, "latency_sec": 0.0, "error": f"Probe error: {exc}", "screenshot_path": None}
-    finally:
-        try:
-            reg_ctx.close()
-        except Exception:
-            pass
 
 
 def _run_check_with_browser(
@@ -783,10 +613,6 @@ def _run_check_with_browser(
                 page.wait_for_timeout(350)
             except Exception:
                 pass
-
-            if check_core_services:
-                # 4. Isolated Chromium /login boot probe for /be/retaapp/registration (native F5 ASM + untouched CSRF + RSA cert)
-                core_results["registration"] = _probe_registration_browser(browser, url, username, logger=logger)
 
             return CheckResult(
                 success=True,
@@ -2166,7 +1992,7 @@ def start_telegram_bot_thread(
 
                             threading.Thread(target=_bg_cb_check, daemon=True).start()
                         elif cb_data == "act:services":
-                            send_bot_reply(cb_chat_id, f"⏳ Checking all 4 Core Portal Services... (by {who_cb})")
+                            send_bot_reply(cb_chat_id, f"⏳ Checking all 3 Core Tax Services... (by {who_cb})")
 
                             def _bg_cb_services(cid_t: str = cb_chat_id, who_t: str = who_cb) -> None:
                                 sr_all = check_rta_login(logger, shared_browser=None, capture_success_screenshot=True, check_core_services=True)
@@ -2253,7 +2079,7 @@ def start_telegram_bot_thread(
                     elif cmd == "/services":
                         send_bot_reply(
                             chat_id,
-                            f"⏳ Testing Login + all 4 Core Services (Declarations, Debts, Claims, Registration)...{by_footer}",
+                            f"⏳ Testing Login + all 3 Core Tax Services (Declarations, Debts, Claims)...{by_footer}",
                             reply_to_message_id=msg_id,
                         )
 

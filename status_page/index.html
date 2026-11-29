@@ -83,7 +83,6 @@
         <div class="b-chip">⏳ Tax Declarations (getuserdeclarations)</div>
         <div class="b-chip">⏳ Debt Units Claims (getmydebtunitsclaims)</div>
         <div class="b-chip">⏳ User Claims & Payments (getclaimsuser)</div>
-        <div class="b-chip">⏳ Citizen Registration (registration)</div>
       </div>
     </div>
 
@@ -215,7 +214,6 @@
           { name: "Tax Declarations", endpoint: "/getuserdeclarations", ok: svcs.declarations?.ok, lat: svcs.declarations?.latency_sec },
           { name: "Debt Units Claims", endpoint: "/getmydebtunitsclaims", ok: svcs.debts?.ok, lat: svcs.debts?.latency_sec },
           { name: "User Claims & Payments", endpoint: "/getclaimsuser", ok: svcs.claims?.ok, lat: svcs.claims?.latency_sec },
-          { name: "Citizen Registration", endpoint: "/registration", ok: svcs.registration?.ok, lat: svcs.registration?.latency_sec },
           { name: "ID / Passport OCR Servers", endpoint: d.ocr_summary || "Linked OCR Gateways", ok: d.ocr_ok, lat: null },
         ];
         document.getElementById("servicesGrid").innerHTML = svcItems.map(it => {
