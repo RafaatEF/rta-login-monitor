@@ -614,17 +614,37 @@ def _run_check_with_browser(
                 pass
 
             if check_core_services:
-                # 4. Isolated non-Flutter context for /be/retaapp/registration (zero Flutter CSRF race condition!)
+                # 4. Chained CSRF + UUIDv1 probe on /registerationPage (matches exact Flutter boot chain!)
                 reg_probe_result: dict[str, Any] = {"ok": False, "latency_sec": 0.0, "error": "Unknown error", "screenshot_path": None}
-                reg_ctx = browser.new_context(locale="ar-EG", timezone_id="Africa/Cairo")
+                reg_ctx = browser.new_context(
+                    viewport={"width": VIEWPORT_WIDTH, "height": VIEWPORT_HEIGHT},
+                    device_scale_factor=1,
+                    locale="ar-EG",
+                    timezone_id="Africa/Cairo",
+                )
                 try:
                     reg_page = reg_ctx.new_page()
-                    # Block main.dart.js so Flutter never boots or rotates x-csrf-token concurrently
-                    reg_page.route("**/*main.dart.js*", lambda route: route.abort())
-                    reg_page.goto(f"{url.rstrip('/')}/registerationPage", wait_until="domcontentloaded", timeout=20000)
+                    reg_boot = {"lookups_done": False, "last_csrf": ""}
+
+                    def _on_reg_resp(r_ev: Response) -> None:
+                        if "/be/retaapp/" in r_ev.url:
+                            tk_h = r_ev.headers.get("x-csrf-token", "")
+                            if tk_h:
+                                reg_boot["last_csrf"] = tk_h
+                            if "/be/retaapp/getlookups" in r_ev.url and r_ev.status == 200:
+                                reg_boot["lookups_done"] = True
+
+                    reg_page.on("response", _on_reg_resp)
+                    reg_page.goto(f"{url.rstrip('/')}/registerationPage", wait_until="domcontentloaded", timeout=25000)
+                    for _ in range(50):
+                        if reg_boot["lookups_done"] and reg_boot["last_csrf"]:
+                            break
+                        reg_page.wait_for_timeout(300)
+                    reg_page.wait_for_timeout(400)
 
                     for reg_attempt in range(2):
                         att_t0 = time.monotonic()
+                        conf_corr_id = str(uuid.uuid1())
                         corr_id = str(uuid.uuid1())
                         reg_payload = {
                             "correlation_id": corr_id,
@@ -650,44 +670,55 @@ def _run_check_with_browser(
                         reg_sig = hashlib.sha256(reg_body_str.encode("utf-8")).hexdigest()
                         try:
                             raw_reg = reg_page.evaluate(
-                                """async ({bodyStr, sig, corrId}) => {
+                                """async ({confCorrId, corrId, curCsrf, bodyStr, sig}) => {
                                     const ctrl = new AbortController();
                                     const timer = setTimeout(() => ctrl.abort(), 45000);
                                     const emptySig = "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a";
                                     try {
-                                        const cId = (typeof crypto !== "undefined" && crypto.randomUUID) ? crypto.randomUUID() : (corrId + "-conf");
+                                        const confHdrs = {
+                                            "content-type": "application/json",
+                                            "correlation_id": confCorrId,
+                                            "signature": emptySig
+                                        };
+                                        if (curCsrf) confHdrs["x-csrf-token"] = curCsrf;
                                         const rc = await fetch("/be/retaapp/getmobileconfp", {
                                             method: "POST",
-                                            headers: {
-                                                "content-type": "application/json",
-                                                "correlation_id": cId,
-                                                "signature": emptySig
-                                            },
+                                            headers: confHdrs,
                                             body: "{}"
                                         });
-                                        const tk = rc.headers.get("x-csrf-token") || "";
+                                        await rc.text();
+                                        const nextCsrf = rc.headers.get("x-csrf-token") || curCsrf || "";
                                         const headers = {
                                             "content-type": "application/json",
                                             "correlation_id": corrId,
                                             "signature": sig
                                         };
-                                        if (tk) headers["x-csrf-token"] = tk;
+                                        if (nextCsrf) headers["x-csrf-token"] = nextCsrf;
                                         const r = await fetch("/be/retaapp/registration", {
                                             method: "POST",
                                             headers,
                                             body: bodyStr,
                                             signal: ctrl.signal
                                         });
+                                        const nextAfterReg = r.headers.get("x-csrf-token") || nextCsrf;
                                         const txt = await r.text();
-                                        return {ok_fetch: true, status: r.status, text: txt.slice(0, 600)};
+                                        return {ok_fetch: true, status: r.status, text: txt.slice(0, 600), nextCsrf: nextAfterReg};
                                     } catch (e) {
-                                        return {ok_fetch: false, status: 0, text: String(e)};
+                                        return {ok_fetch: false, status: 0, text: String(e), nextCsrf: curCsrf};
                                     } finally {
                                         clearTimeout(timer);
                                     }
                                 }""",
-                                {"bodyStr": reg_body_str, "sig": reg_sig, "corrId": corr_id},
+                                {
+                                    "confCorrId": conf_corr_id,
+                                    "corrId": corr_id,
+                                    "curCsrf": reg_boot["last_csrf"],
+                                    "bodyStr": reg_body_str,
+                                    "sig": reg_sig,
+                                },
                             )
+                            if raw_reg.get("nextCsrf"):
+                                reg_boot["last_csrf"] = str(raw_reg["nextCsrf"])
                         except Exception as reg_exc:
                             raw_reg = {"ok_fetch": False, "status": 0, "text": str(reg_exc)}
 
@@ -724,6 +755,26 @@ def _run_check_with_browser(
                             reg_page.wait_for_timeout(1000)
                         else:
                             break
+
+                    if not reg_probe_result.get("ok"):
+                        try:
+                            err_banner_txt = str(reg_probe_result.get("error") or "Registration Error")
+                            reg_page.evaluate(
+                                """(errTxt) => {
+                                    const box = document.createElement('div');
+                                    box.style.cssText = 'position:fixed;bottom:24px;left:50%;transform:translateX(-50%);z-index:999999;background:rgba(127,29,29,0.95);color:#fff;border:2px solid #ef4444;border-radius:12px;padding:14px 22px;font-family:sans-serif;font-size:15px;font-weight:700;box-shadow:0 8px 24px rgba(0,0,0,0.45);direction:ltr;text-align:center;';
+                                    box.textContent = '🔴 POST /be/retaapp/registration — ' + errTxt;
+                                    document.body.appendChild(box);
+                                }""",
+                                err_banner_txt,
+                            )
+                            ts_reg = datetime.now().strftime("%Y%m%d_%H%M%S")
+                            reg_shot = SCREENSHOTS_DIR / f"svc_registration_fail_{ts_reg}.png"
+                            reg_page.screenshot(path=str(reg_shot), full_page=False)
+                            prune_old_screenshots()
+                            reg_probe_result["screenshot_path"] = reg_shot
+                        except Exception:
+                            pass
                 except Exception as ctx_exc:
                     reg_probe_result = {"ok": False, "latency_sec": 0.0, "error": f"Probe error: {ctx_exc}", "screenshot_path": None}
                 finally:
@@ -732,27 +783,6 @@ def _run_check_with_browser(
                     except Exception:
                         pass
 
-                if not reg_probe_result.get("ok"):
-                    try:
-                        page.goto(f"{url.rstrip('/')}/registerationPage", wait_until="domcontentloaded", timeout=15000)
-                        page.wait_for_timeout(2500)
-                        err_banner_txt = str(reg_probe_result.get("error") or "Registration Error")
-                        page.evaluate(
-                            """(errTxt) => {
-                                const box = document.createElement('div');
-                                box.style.cssText = 'position:fixed;bottom:24px;left:50%;transform:translateX(-50%);z-index:999999;background:rgba(127,29,29,0.95);color:#fff;border:2px solid #ef4444;border-radius:12px;padding:14px 22px;font-family:sans-serif;font-size:15px;font-weight:700;box-shadow:0 8px 24px rgba(0,0,0,0.45);direction:ltr;text-align:center;';
-                                box.textContent = '🔴 POST /be/retaapp/registration — ' + errTxt;
-                                document.body.appendChild(box);
-                            }""",
-                            err_banner_txt,
-                        )
-                        ts_reg = datetime.now().strftime("%Y%m%d_%H%M%S")
-                        reg_shot = SCREENSHOTS_DIR / f"svc_registration_fail_{ts_reg}.png"
-                        page.screenshot(path=str(reg_shot), full_page=False)
-                        prune_old_screenshots()
-                        reg_probe_result["screenshot_path"] = reg_shot
-                    except Exception:
-                        pass
                 core_results["registration"] = reg_probe_result
 
             return CheckResult(
