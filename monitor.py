@@ -1521,6 +1521,8 @@ def default_services_state() -> dict[str, dict[str, Any]]:
             "consecutive_failures": 0,
             "started_ts": None,
             "last_call_ts": 0.0,
+            "acked": False,
+            "acked_by": "",
         }
         for k, meta in CORE_SERVICE_DEFS.items()
     }
@@ -1548,10 +1550,12 @@ def load_state() -> dict[str, Any]:
         "services": default_services_state(),
         "stats": default_stats(),
     }
+    local_loaded = False
     try:
         if STATE_PATH.exists():
             loaded = json.loads(STATE_PATH.read_text(encoding="utf-8"))
             if isinstance(loaded, dict):
+                local_loaded = True
                 merged_stats = {**default_stats(), **(loaded.get("stats") or {})}
                 merged_svcs = default_services_state()
                 for sk, sv in (loaded.get("services") or {}).items():
@@ -1562,6 +1566,50 @@ def load_state() -> dict[str, Any]:
                 base["services"] = merged_svcs
     except Exception:
         pass
+
+    # Hydrate Ack / Mute / Open Outage state from live GitHub Pages status.json so worker restarts never lose /ack!
+    repo_env = (os.getenv("GITHUB_REPOSITORY") or "").strip()
+    if repo_env:
+        try:
+            rem: Optional[dict[str, Any]] = None
+            gh_pat = (os.getenv("GH_PAT") or "").strip()
+            if gh_pat:
+                r_api = HTTP.get(
+                    f"https://api.github.com/repos/{repo_env}/contents/status.json?ref=gh-pages",
+                    headers={"Authorization": f"Bearer {gh_pat}", "Accept": "application/vnd.github+json"},
+                    timeout=8,
+                )
+                if r_api.status_code == 200:
+                    rem = json.loads(base64.b64decode(r_api.json().get("content", "")).decode("utf-8"))
+            if rem is None:
+                r_rem = HTTP.get(f"{get_dashboard_url().rstrip('/')}/status.json?t={int(time.time())}", timeout=8)
+                if r_rem.status_code == 200:
+                    rem = r_rem.json()
+            if isinstance(rem, dict):
+                rem_mute = float(rem.get("mute_until_ts") or 0.0)
+                if rem_mute > float(base.get("mute_until_ts") or 0.0):
+                    base["mute_until_ts"] = rem_mute
+                if rem.get("incident_acked") and not base.get("incident_acked"):
+                    base["incident_acked"] = True
+                    base["incident_acked_by"] = str(rem.get("incident_acked_by") or "Acked")
+                for sk, r_sv in (rem.get("services") or {}).items():
+                    if sk in base["services"] and isinstance(r_sv, dict):
+                        cur_sv = base["services"][sk]
+                        if not local_loaded and r_sv.get("ok") is not None:
+                            cur_sv["ok"] = r_sv.get("ok")
+                            cur_sv["latency_sec"] = float(r_sv.get("latency_sec") or 0.0)
+                            cur_sv["last_checked"] = str(r_sv.get("last_checked") or "")
+                            if r_sv.get("ok") is False:
+                                cur_sv["consecutive_failures"] = max(1, int(r_sv.get("consecutive_failures") or 1))
+                        if r_sv.get("acked") and (cur_sv.get("ok") is False or r_sv.get("ok") is False):
+                            cur_sv["ok"] = False
+                            cur_sv["consecutive_failures"] = max(1, int(cur_sv.get("consecutive_failures") or 1))
+                            cur_sv["acked"] = True
+                            cur_sv["acked_by"] = str(r_sv.get("acked_by") or base.get("incident_acked_by") or "Acked")
+                if not base.get("incidents") and rem.get("incidents"):
+                    base["incidents"] = rem["incidents"][-20:]
+        except Exception:
+            pass
     return base
 
 
@@ -1598,12 +1646,18 @@ def publish_status_to_gh_pages(state: dict[str, Any], logger: logging.Logger, fo
             "ok": sv.get("ok"),
             "latency_sec": sv.get("latency_sec", 0.0),
             "last_checked": sv.get("last_checked", ""),
+            "acked": bool(sv.get("acked")),
+            "acked_by": sv.get("acked_by", ""),
+            "consecutive_failures": int(sv.get("consecutive_failures") or 0),
         }
 
     ocr_h = state.get("ocr_health") or {}
     public_payload = {
         "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "last_ok": state.get("last_ok"),
+        "incident_acked": bool(state.get("incident_acked")),
+        "incident_acked_by": state.get("incident_acked_by", ""),
+        "mute_until_ts": float(state.get("mute_until_ts") or 0.0),
         "uptime_pct": uptime_pct,
         "total_checks": w_checks,
         "outages": int(stats.get("window_outages", 0)),
@@ -1669,6 +1723,34 @@ def save_state_obj(state: dict[str, Any]) -> None:
         pass
 
 
+def acknowledge_active_incidents(
+    state: dict[str, Any],
+    who: str,
+    logger: logging.Logger,
+    context_text: str = "",
+) -> str:
+    ack_stamp = f"{who} at {datetime.now().strftime('%H:%M')}"
+    svcs = state.setdefault("services", default_services_state())
+    any_svc_acked = False
+    for sk, meta in CORE_SERVICE_DEFS.items():
+        sv = svcs.setdefault(sk, default_services_state()[sk])
+        if sv.get("ok") is False or (meta["endpoint"] and meta["endpoint"] in context_text):
+            sv["ok"] = False
+            sv["consecutive_failures"] = max(1, int(sv.get("consecutive_failures") or 1))
+            sv["acked"] = True
+            sv["acked_by"] = ack_stamp
+            any_svc_acked = True
+    if int(state.get("consecutive_failures") or 0) > 0 or not any_svc_acked:
+        state["incident_acked"] = True
+        state["incident_acked_by"] = ack_stamp
+    for inc in state.get("incidents") or []:
+        if inc.get("ended_at") is None and not inc.get("acked_by"):
+            inc["acked_by"] = who
+    save_state_obj(state)
+    threading.Thread(target=publish_status_to_gh_pages, args=(state, logger, True), daemon=True).start()
+    return ack_stamp
+
+
 def is_alerts_muted(state: dict[str, Any]) -> bool:
     return float(state.get("mute_until_ts") or 0.0) > time.time()
 
@@ -1705,8 +1787,9 @@ def build_status_report_text(state: dict[str, Any], header: str = "📊 RETA Por
             s_ok = sv.get("ok")
             icon = "🟢" if s_ok is True else ("🔴" if s_ok is False else "⏳")
             lat_txt = f"{sv.get('latency_sec', 0.0)}s" if s_ok is not None else "Pending"
+            ack_tag = f" (👷 Acked: {sv.get('acked_by')})" if (s_ok is False and sv.get("acked")) else ""
             short_lbl = CORE_SERVICE_DEFS[sk]["label"].split(" (")[0]
-            lines.append(f"  {icon} {short_lbl}: {lat_txt}")
+            lines.append(f"  {icon} {short_lbl}: {lat_txt}{ack_tag}")
     ocr_h = state.get("ocr_health") or {}
     if ocr_h.get("ok") is not None:
         o_ic = "🟢" if ocr_h.get("ok") else "🔴"
@@ -1873,16 +1956,13 @@ def start_telegram_bot_thread(
                             pass
 
                         if cb_data == "act:ack":
-                            state["incident_acked"] = True
-                            state["incident_acked_by"] = f"{who_cb} at {datetime.now().strftime('%H:%M')}"
-                            incs = state.get("incidents") or []
-                            if incs and incs[-1].get("ended_at") is None:
-                                incs[-1]["acked_by"] = who_cb
-                            save_state_obj(state)
-                            send_bot_reply(cb_chat_id, f"👷 Incident Acknowledged via button by {who_cb}! Repeat calls paused.")
+                            msg_ctx = str(cb_msg.get("caption") or cb_msg.get("text") or "")
+                            acknowledge_active_incidents(state, who_cb, logger, context_text=msg_ctx)
+                            send_bot_reply(cb_chat_id, f"👷 Incident Acknowledged via button by {who_cb}! Repeat alerts & calls paused until recovery.")
                         elif cb_data == "act:mute30":
                             state["mute_until_ts"] = time.time() + 1800
                             save_state_obj(state)
+                            threading.Thread(target=publish_status_to_gh_pages, args=(state, logger, True), daemon=True).start()
                             u_str = datetime.fromtimestamp(state["mute_until_ts"]).strftime("%H:%M")
                             send_bot_reply(cb_chat_id, f"🔕 Alerts Muted for 30m (until {u_str} Cairo) by {who_cb}.")
                         elif cb_data == "act:check":
@@ -2080,13 +2160,7 @@ def start_telegram_bot_thread(
                                     reply_to_message_id=msg_id,
                                 )
                     elif cmd == "/ack":
-                        state["incident_acked"] = True
-                        ack_stamp = f"{who_display} at {datetime.now().strftime('%H:%M')}"
-                        state["incident_acked_by"] = ack_stamp
-                        incidents = state.get("incidents") or []
-                        if incidents and incidents[-1].get("ended_at") is None:
-                            incidents[-1]["acked_by"] = who_display
-                        save_state_obj(state)
+                        acknowledge_active_incidents(state, who_display, logger)
                         send_bot_reply(
                             chat_id,
                             f"👷 Incident Acknowledged by {who_display}!\nRepeat failure alerts & auto-escalation calls are paused until RETA recovers.",
@@ -2101,6 +2175,7 @@ def start_telegram_bot_thread(
                                 mins = max(1, min(720, int(raw_arg)))
                         state["mute_until_ts"] = time.time() + (mins * 60)
                         save_state_obj(state)
+                        threading.Thread(target=publish_status_to_gh_pages, args=(state, logger, True), daemon=True).start()
                         until_str = datetime.fromtimestamp(state["mute_until_ts"]).strftime("%H:%M")
                         send_bot_reply(
                             chat_id,
@@ -2111,7 +2186,12 @@ def start_telegram_bot_thread(
                         state["mute_until_ts"] = 0.0
                         state["incident_acked"] = False
                         state["incident_acked_by"] = ""
+                        for sv_u in (state.get("services") or {}).values():
+                            if isinstance(sv_u, dict):
+                                sv_u["acked"] = False
+                                sv_u["acked_by"] = ""
                         save_state_obj(state)
+                        threading.Thread(target=publish_status_to_gh_pages, args=(state, logger, True), daemon=True).start()
                         send_bot_reply(
                             chat_id,
                             f"🔔 Alerts Unmuted by {who_display}! Full 24/7 notifications & voice calls are active.",
@@ -2381,6 +2461,17 @@ def process_core_service_results(
             st["consecutive_failures"] = 0
             st["started_ts"] = None
             st["last_call_ts"] = 0.0
+            st["acked"] = False
+            st["acked_by"] = ""
+            if prev_ok is False:
+                other_down = any(
+                    isinstance(sv_o, dict) and sv_o.get("ok") is False
+                    for k_o, sv_o in svcs_state.items()
+                    if k_o != sk
+                )
+                if not other_down and int(state.get("consecutive_failures") or 0) == 0:
+                    state["incident_acked"] = False
+                    state["incident_acked_by"] = ""
         else:
             fails = int(st.get("consecutive_failures") or 0) + 1
             st["ok"] = False
@@ -2404,7 +2495,12 @@ def process_core_service_results(
                 if len(incidents) > 20:
                     state["incidents"] = incidents[-20:]
 
-            if is_alerts_muted(state) or state.get("incident_acked"):
+            if is_alerts_muted(state) or st.get("acked"):
+                logger.info(
+                    "  👷 عطل الخدمة الفرعية [%s] مستلم بالفعل (%s) — تم إيقاف تكرار الرسائل والرن.",
+                    meta["label"],
+                    st.get("acked_by") or "Muted/Acked",
+                )
                 continue
 
             spoken_partial = f"Dear TaxOps Team, Partial Outage, RETA {meta['spoken']} is Down Please Check"
@@ -2577,9 +2673,11 @@ def run_monitor_loop(
                         started_ts = state.get("outage_started_ts")
                         downtime_sec = (time.time() - float(started_ts)) if started_ts else None
                         incidents = state.setdefault("incidents", [])
-                        if incidents and incidents[-1].get("ended_at") is None:
-                            incidents[-1]["ended_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                            incidents[-1]["duration_str"] = format_human_duration(downtime_sec or 0.0)
+                        for inc in reversed(incidents):
+                            if inc.get("ended_at") is None and not str(inc.get("layer") or "").startswith("🧩 Partial:"):
+                                inc["ended_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                                inc["duration_str"] = format_human_duration(downtime_sec or 0.0)
+                                break
                         if alert_on_recovery and not is_alerts_muted(state):
                             recovery_msg = format_recovery_alert(result, consecutive_failures, downtime_sec=downtime_sec)
                             dispatch_all_targets(
@@ -2589,6 +2687,13 @@ def run_monitor_loop(
                                 logger=logger,
                                 include_sms=False,
                             )
+                        any_svc_still_down = any(
+                            isinstance(sv_c, dict) and sv_c.get("ok") is False
+                            for sv_c in (state.get("services") or {}).values()
+                        )
+                        if not any_svc_still_down:
+                            state["incident_acked"] = False
+                            state["incident_acked_by"] = ""
 
                     # Feature 2: Slow Login Early Warning (Telegram only) with step breakdown + 30m cooldown
                     slow_cooldown = int((os.getenv("SLOW_ALERT_COOLDOWN_SECONDS") or "1800").strip() or "1800")
@@ -2617,8 +2722,6 @@ def run_monitor_loop(
                         state["slow_alert_active"] = False
 
                     state["consecutive_failures"] = 0
-                    state["incident_acked"] = False
-                    state["incident_acked_by"] = ""
                     state["outage_started_ts"] = None
                     state["last_escalation_call_ts"] = 0.0
                     state["last_ok"] = True
