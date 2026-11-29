@@ -1,17 +1,17 @@
 {
-  "updated_at": "2026-11-29 12:53:50",
+  "updated_at": "2026-11-29 12:59:54",
   "last_ok": true,
   "incident_acked": false,
   "incident_acked_by": "",
   "mute_until_ts": 0.0,
   "uptime_pct": 100.0,
-  "total_checks": 290,
+  "total_checks": 293,
   "outages": 0,
-  "last_duration_sec": 17.38,
-  "last_boot_sec": 9.76,
-  "last_auth_sec": 2.05,
-  "last_config_sec": 4.06,
-  "avg_duration_sec": 23.84,
+  "last_duration_sec": 18.16,
+  "last_boot_sec": 11.17,
+  "last_auth_sec": 1.78,
+  "last_config_sec": 3.7,
+  "avg_duration_sec": 23.79,
   "max_duration_sec": 62.62,
   "ssl_days_left": 173,
   "ssl_expires_at": "2027-05-20",
@@ -22,8 +22,9 @@
       "label": "Tax Declarations (getuserdeclarations)",
       "endpoint": "/be/retaapp/getuserdeclarations",
       "ok": true,
-      "latency_sec": 1.7,
-      "last_checked": "2026-11-29 12:53:44",
+      "latency_sec": 0.71,
+      "last_checked": "2026-11-29 12:59:46",
+      "error": "",
       "acked": false,
       "acked_by": "",
       "consecutive_failures": 0
@@ -32,8 +33,9 @@
       "label": "Debt Units Claims (getmydebtunitsclaims)",
       "endpoint": "/be/retaapp/getmydebtunitsclaims",
       "ok": true,
-      "latency_sec": 6.72,
-      "last_checked": "2026-11-29 12:53:44",
+      "latency_sec": 2.07,
+      "last_checked": "2026-11-29 12:59:46",
+      "error": "",
       "acked": false,
       "acked_by": "",
       "consecutive_failures": 0
@@ -41,49 +43,27 @@
     "claims": {
       "label": "User Claims & Payments (getclaimsuser)",
       "endpoint": "/be/retaapp/getclaimsuser",
-      "ok": false,
-      "latency_sec": 11.11,
-      "last_checked": "2026-11-29 12:53:44",
-      "acked": true,
-      "acked_by": "Mohamed Salem (@Neqvix) at 11:14",
-      "consecutive_failures": 23
+      "ok": true,
+      "latency_sec": 6.92,
+      "last_checked": "2026-11-29 12:59:46",
+      "error": "",
+      "acked": false,
+      "acked_by": "",
+      "consecutive_failures": 0
     },
     "registration": {
       "label": "Citizen Registration (registration)",
       "endpoint": "/be/retaapp/registration",
       "ok": false,
-      "latency_sec": 0.43,
-      "last_checked": "2026-11-29 12:53:44",
+      "latency_sec": 0.39,
+      "last_checked": "2026-11-29 12:59:46",
+      "error": "status_code=90 (انتهت صلاحية الجلسة)",
       "acked": false,
       "acked_by": "",
-      "consecutive_failures": 3
+      "consecutive_failures": 4
     }
   },
   "latency_series": [
-    {
-      "t": "11:20:33",
-      "ok": true,
-      "total": 24.52,
-      "boot": 9.44,
-      "auth": 5.81,
-      "config": 5.94
-    },
-    {
-      "t": "11:21:02",
-      "ok": true,
-      "total": 22.9,
-      "boot": 9.63,
-      "auth": 5.97,
-      "config": 5.78
-    },
-    {
-      "t": "11:23:24",
-      "ok": true,
-      "total": 25.3,
-      "boot": 11.52,
-      "auth": 6.44,
-      "config": 5.76
-    },
     {
       "t": "11:23:51",
       "ok": true,
@@ -779,6 +759,30 @@
       "boot": 9.76,
       "auth": 2.05,
       "config": 4.06
+    },
+    {
+      "t": "12:55:20",
+      "ok": true,
+      "total": 17.08,
+      "boot": 9.07,
+      "auth": 2.13,
+      "config": 4.37
+    },
+    {
+      "t": "12:57:05",
+      "ok": true,
+      "total": 20.0,
+      "boot": 10.14,
+      "auth": 2.05,
+      "config": 4.47
+    },
+    {
+      "t": "12:59:46",
+      "ok": true,
+      "total": 18.16,
+      "boot": 11.17,
+      "auth": 1.78,
+      "config": 3.7
     }
   ],
   "incidents": [
