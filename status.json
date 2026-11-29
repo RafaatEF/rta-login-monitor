@@ -1,16 +1,16 @@
 {
-  "updated_at": "2026-11-29 12:25:12",
+  "updated_at": "2026-11-29 12:30:16",
   "last_ok": true,
   "incident_acked": false,
   "incident_acked_by": "",
   "mute_until_ts": 0.0,
   "uptime_pct": 100.0,
-  "total_checks": 258,
+  "total_checks": 264,
   "outages": 0,
-  "last_duration_sec": 18.03,
-  "last_boot_sec": 9.19,
-  "last_auth_sec": 2.66,
-  "last_config_sec": 4.67,
+  "last_duration_sec": 16.63,
+  "last_boot_sec": 9.0,
+  "last_auth_sec": 2.15,
+  "last_config_sec": 3.98,
   "avg_duration_sec": 24.22,
   "max_duration_sec": 62.62,
   "ssl_days_left": 173,
@@ -22,8 +22,8 @@
       "label": "Tax Declarations (getuserdeclarations)",
       "endpoint": "/be/retaapp/getuserdeclarations",
       "ok": true,
-      "latency_sec": 4.07,
-      "last_checked": "2026-11-29 12:25:11",
+      "latency_sec": 3.7,
+      "last_checked": "2026-11-29 12:29:39",
       "acked": false,
       "acked_by": "",
       "consecutive_failures": 0
@@ -32,8 +32,8 @@
       "label": "Debt Units Claims (getmydebtunitsclaims)",
       "endpoint": "/be/retaapp/getmydebtunitsclaims",
       "ok": true,
-      "latency_sec": 7.81,
-      "last_checked": "2026-11-29 12:25:11",
+      "latency_sec": 7.39,
+      "last_checked": "2026-11-29 12:29:39",
       "acked": false,
       "acked_by": "",
       "consecutive_failures": 0
@@ -42,72 +42,24 @@
       "label": "User Claims & Payments (getclaimsuser)",
       "endpoint": "/be/retaapp/getclaimsuser",
       "ok": false,
-      "latency_sec": 11.02,
-      "last_checked": "2026-11-29 12:25:11",
+      "latency_sec": 10.9,
+      "last_checked": "2026-11-29 12:29:39",
       "acked": true,
       "acked_by": "Mohamed Salem (@Neqvix) at 11:14",
-      "consecutive_failures": 17
+      "consecutive_failures": 18
     },
     "registration": {
       "label": "Citizen Registration (registration)",
       "endpoint": "/be/retaapp/registration",
       "ok": true,
-      "latency_sec": 1.06,
-      "last_checked": "2026-11-29 12:25:11",
+      "latency_sec": 0.84,
+      "last_checked": "2026-11-29 12:29:39",
       "acked": false,
       "acked_by": "",
       "consecutive_failures": 0
     }
   },
   "latency_series": [
-    {
-      "t": "10:49:58",
-      "ok": true,
-      "total": 18.35,
-      "boot": 8.94,
-      "auth": 2.92,
-      "config": 4.96
-    },
-    {
-      "t": "10:50:19",
-      "ok": true,
-      "total": 17.5,
-      "boot": 8.52,
-      "auth": 2.73,
-      "config": 4.7
-    },
-    {
-      "t": "10:50:49",
-      "ok": true,
-      "total": 17.1,
-      "boot": 8.52,
-      "auth": 2.49,
-      "config": 4.62
-    },
-    {
-      "t": "10:51:54",
-      "ok": true,
-      "total": 52.46,
-      "boot": 44.36,
-      "auth": 2.17,
-      "config": 4.4
-    },
-    {
-      "t": "10:52:19",
-      "ok": true,
-      "total": 21.11,
-      "boot": 10.25,
-      "auth": 3.99,
-      "config": 5.35
-    },
-    {
-      "t": "10:53:05",
-      "ok": true,
-      "total": 37.57,
-      "boot": 29.0,
-      "auth": 2.78,
-      "config": 4.27
-    },
     {
       "t": "10:54:24",
       "ok": true,
@@ -779,6 +731,54 @@
       "boot": 9.19,
       "auth": 2.66,
       "config": 4.67
+    },
+    {
+      "t": "12:25:35",
+      "ok": true,
+      "total": 18.38,
+      "boot": 8.09,
+      "auth": 2.74,
+      "config": 4.22
+    },
+    {
+      "t": "12:26:05",
+      "ok": true,
+      "total": 18.22,
+      "boot": 8.56,
+      "auth": 2.35,
+      "config": 5.77
+    },
+    {
+      "t": "12:27:10",
+      "ok": true,
+      "total": 53.52,
+      "boot": 45.46,
+      "auth": 2.44,
+      "config": 4.15
+    },
+    {
+      "t": "12:28:34",
+      "ok": true,
+      "total": 19.18,
+      "boot": 8.55,
+      "auth": 2.92,
+      "config": 4.39
+    },
+    {
+      "t": "12:29:39",
+      "ok": true,
+      "total": 17.32,
+      "boot": 8.89,
+      "auth": 2.29,
+      "config": 4.63
+    },
+    {
+      "t": "12:30:16",
+      "ok": true,
+      "total": 16.63,
+      "boot": 9.0,
+      "auth": 2.15,
+      "config": 3.98
     }
   ],
   "incidents": [
