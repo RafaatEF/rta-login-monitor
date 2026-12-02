@@ -1472,10 +1472,24 @@ def ping_deadman_heartbeat(logger: logging.Logger) -> None:
         logger.debug("تعذر إرسال نبضة Heartbeat: %s", exc)
 
 
+def _short_failure_reason(reason: str) -> str:
+    txt = str(reason or "").split("Call log:")[0].strip()
+    txt = " ".join(txt.splitlines()).strip()
+    if len(txt) > 180:
+        txt = txt[:177] + "..."
+    return txt or "Portal did not respond"
+
+
 def format_failure_alert(res: CheckResult, consecutive_failures: int) -> str:
     headline = (os.getenv("ALERT_MESSAGE") or "").strip() or "Dear TaxOps Team, RETA Down Please Check"
     layer = res.failure_layer or "🌐 Portal / Login Service"
-    return f"{headline}\n🔍 Layer: {layer}\n💡 Send /ack in group once handled to pause repeat calls."
+    short_reason = _short_failure_reason(res.reason)
+    return (
+        f"{headline}\n"
+        f"🔍 Layer: {layer}\n"
+        f"❌ Reason: {short_reason}\n"
+        "💡 Send /ack in group once handled to pause repeat calls."
+    )
 
 
 def format_sms_and_voice_alert() -> str:
@@ -2824,6 +2838,7 @@ def run_monitor_loop(
                             esc_msg = (
                                 f"{format_sms_and_voice_alert()}\n"
                                 f"🔍 Layer: {result.failure_layer or 'Portal'}\n"
+                                f"❌ Reason: {_short_failure_reason(result.reason)}\n"
                                 f"🚨 Unacknowledged for {format_human_duration(outage_elapsed)} — Escalating Telegram calls to ALL TaxOps engineers! Send /ack to silence."
                             )
                             state["last_escalation_call_ts"] = time.time()
