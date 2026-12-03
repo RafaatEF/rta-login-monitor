@@ -1,17 +1,17 @@
 {
-  "updated_at": "2026-12-03 05:29:07",
+  "updated_at": "2026-12-03 05:34:00",
   "last_ok": true,
   "incident_acked": false,
   "incident_acked_by": "",
   "mute_until_ts": 1795988823.4926705,
   "uptime_pct": 99.94,
-  "total_checks": 1675,
+  "total_checks": 1683,
   "outages": 1,
-  "last_duration_sec": 14.57,
-  "last_boot_sec": 9.21,
-  "last_auth_sec": 1.35,
-  "last_config_sec": 2.75,
-  "avg_duration_sec": 23.2,
+  "last_duration_sec": 15.86,
+  "last_boot_sec": 8.65,
+  "last_auth_sec": 1.34,
+  "last_config_sec": 2.77,
+  "avg_duration_sec": 23.19,
   "max_duration_sec": 70.89,
   "ssl_days_left": 169,
   "ssl_expires_at": "2027-05-20",
@@ -22,8 +22,8 @@
       "label": "Tax Declarations (getuserdeclarations)",
       "endpoint": "/be/retaapp/getuserdeclarations",
       "ok": true,
-      "latency_sec": 0.69,
-      "last_checked": "2026-12-03 05:26:00",
+      "latency_sec": 0.68,
+      "last_checked": "2026-12-03 05:34:00",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -33,8 +33,8 @@
       "label": "Debt Units Claims (getmydebtunitsclaims)",
       "endpoint": "/be/retaapp/getmydebtunitsclaims",
       "ok": true,
-      "latency_sec": 1.78,
-      "last_checked": "2026-12-03 05:26:00",
+      "latency_sec": 1.77,
+      "last_checked": "2026-12-03 05:34:00",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -44,8 +44,8 @@
       "label": "User Claims & Payments (getclaimsuser)",
       "endpoint": "/be/retaapp/getclaimsuser",
       "ok": true,
-      "latency_sec": 0.91,
-      "last_checked": "2026-12-03 05:26:00",
+      "latency_sec": 0.83,
+      "last_checked": "2026-12-03 05:34:00",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -53,70 +53,6 @@
     }
   },
   "latency_series": [
-    {
-      "t": "04:33:56",
-      "ok": true,
-      "total": 16.53,
-      "boot": 9.39,
-      "auth": 1.84,
-      "config": 3.87
-    },
-    {
-      "t": "04:34:26",
-      "ok": true,
-      "total": 16.18,
-      "boot": 9.39,
-      "auth": 1.62,
-      "config": 3.74
-    },
-    {
-      "t": "04:34:58",
-      "ok": true,
-      "total": 18.45,
-      "boot": 11.64,
-      "auth": 1.73,
-      "config": 3.6
-    },
-    {
-      "t": "04:35:28",
-      "ok": true,
-      "total": 17.73,
-      "boot": 9.01,
-      "auth": 1.65,
-      "config": 3.78
-    },
-    {
-      "t": "04:36:00",
-      "ok": true,
-      "total": 16.24,
-      "boot": 9.66,
-      "auth": 1.67,
-      "config": 3.44
-    },
-    {
-      "t": "04:36:28",
-      "ok": true,
-      "total": 18.59,
-      "boot": 9.64,
-      "auth": 1.85,
-      "config": 3.86
-    },
-    {
-      "t": "04:36:59",
-      "ok": true,
-      "total": 19.15,
-      "boot": 12.21,
-      "auth": 1.76,
-      "config": 3.75
-    },
-    {
-      "t": "04:37:27",
-      "ok": true,
-      "total": 16.78,
-      "boot": 10.07,
-      "auth": 1.75,
-      "config": 3.55
-    },
     {
       "t": "04:37:56",
       "ok": true,
@@ -772,6 +708,70 @@
       "boot": 9.21,
       "auth": 1.35,
       "config": 2.75
+    },
+    {
+      "t": "05:29:57",
+      "ok": true,
+      "total": 33.99,
+      "boot": 28.55,
+      "auth": 1.42,
+      "config": 2.69
+    },
+    {
+      "t": "05:30:15",
+      "ok": true,
+      "total": 14.38,
+      "boot": 8.55,
+      "auth": 1.35,
+      "config": 3.13
+    },
+    {
+      "t": "05:30:45",
+      "ok": true,
+      "total": 14.53,
+      "boot": 9.03,
+      "auth": 1.46,
+      "config": 2.78
+    },
+    {
+      "t": "05:31:36",
+      "ok": true,
+      "total": 35.13,
+      "boot": 29.55,
+      "auth": 1.35,
+      "config": 2.91
+    },
+    {
+      "t": "05:31:53",
+      "ok": true,
+      "total": 13.74,
+      "boot": 8.56,
+      "auth": 1.35,
+      "config": 2.51
+    },
+    {
+      "t": "05:32:24",
+      "ok": true,
+      "total": 14.87,
+      "boot": 9.03,
+      "auth": 1.4,
+      "config": 3.1
+    },
+    {
+      "t": "05:33:15",
+      "ok": true,
+      "total": 35.64,
+      "boot": 28.45,
+      "auth": 1.35,
+      "config": 2.74
+    },
+    {
+      "t": "05:34:00",
+      "ok": true,
+      "total": 15.86,
+      "boot": 8.65,
+      "auth": 1.34,
+      "config": 2.77
     }
   ],
   "incidents": [
