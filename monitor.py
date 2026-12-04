@@ -814,6 +814,31 @@ OUTAGE_INLINE_KEYBOARD: dict[str, Any] = {
     ]
 }
 
+PAUSE_INLINE_KEYBOARD: dict[str, Any] = {
+    "inline_keyboard": [
+        [
+            {"text": "⏱️ 5m", "callback_data": "act:pause:5"},
+            {"text": "⏱️ 10m", "callback_data": "act:pause:10"},
+            {"text": "⏱️ 15m", "callback_data": "act:pause:15"},
+            {"text": "⏱️ 30m", "callback_data": "act:pause:30"},
+        ],
+        [
+            {"text": "➕ +5m", "callback_data": "act:pause:add5"},
+            {"text": "▶️ Resume Checks Now", "callback_data": "act:resume"},
+        ],
+    ]
+}
+
+RESUME_INLINE_KEYBOARD: dict[str, Any] = {
+    "inline_keyboard": [
+        [
+            {"text": "⏸️ Pause 5m", "callback_data": "act:pause:5"},
+            {"text": "⏸️ Pause 15m", "callback_data": "act:pause:15"},
+            {"text": "🔄 Live Check Now", "callback_data": "act:check"},
+        ]
+    ]
+}
+
 
 def _prune_migrated_extra_group(
     state: Optional[dict[str, Any]],
@@ -1564,6 +1589,9 @@ def load_state() -> dict[str, Any]:
         "last_escalation_call_ts": 0.0,
         "last_services_check_ts": 0.0,
         "mute_until_ts": 0.0,
+        "pause_until_ts": 0.0,
+        "paused_by": "",
+        "pause_active_notified": False,
         "primary_oncall": "all",
         "last_ok": None,
         "last_reason": "",
@@ -1614,6 +1642,12 @@ def load_state() -> dict[str, Any]:
                 rem_mute = float(rem.get("mute_until_ts") or 0.0)
                 if rem_mute > float(base.get("mute_until_ts") or 0.0):
                     base["mute_until_ts"] = rem_mute
+                rem_pause = float(rem.get("pause_until_ts") or 0.0)
+                if rem_pause > float(base.get("pause_until_ts") or 0.0):
+                    base["pause_until_ts"] = rem_pause
+                    base["paused_by"] = str(rem.get("paused_by") or base.get("paused_by") or "Telegram")
+                    if rem_pause > time.time():
+                        base["pause_active_notified"] = True
                 if rem.get("incident_acked") and not base.get("incident_acked"):
                     base["incident_acked"] = True
                     base["incident_acked_by"] = str(rem.get("incident_acked_by") or "Acked")
@@ -1646,6 +1680,9 @@ def get_dashboard_url() -> str:
     return "https://rafaatef.github.io/rta-login-monitor/"
 
 
+_GH_PAGES_SYNC_LOCK = threading.Lock()
+
+
 def publish_status_to_gh_pages(state: dict[str, Any], logger: logging.Logger, force: bool = False) -> None:
     """Publish sanitized public metrics JSON to gh-pages branch for the live Web Status Dashboard."""
     gh_pat = (os.getenv("GH_PAT") or "").strip()
@@ -1653,76 +1690,79 @@ def publish_status_to_gh_pages(state: dict[str, Any], logger: logging.Logger, fo
     if not (gh_pat and repo):
         return
 
-    stats = state.setdefault("stats", default_stats())
-    now_ts = time.time()
-    if not force and (now_ts - float(stats.get("last_pages_sync_ts") or 0.0)) < 290:
-        return
+    with _GH_PAGES_SYNC_LOCK:
+        stats = state.setdefault("stats", default_stats())
+        now_ts = time.time()
+        if not force and (now_ts - float(stats.get("last_pages_sync_ts") or 0.0)) < 290:
+            return
 
-    w_checks = int(stats.get("window_checks", 0))
-    w_ok = int(stats.get("window_ok", 0))
-    uptime_pct = round((w_ok / w_checks) * 100, 2) if w_checks > 0 else 100.0
-    avg_sec = round(float(stats.get("window_duration_sum", 0.0)) / w_ok, 2) if w_ok > 0 else 0.0
+        w_checks = int(stats.get("window_checks", 0))
+        w_ok = int(stats.get("window_ok", 0))
+        uptime_pct = round((w_ok / w_checks) * 100, 2) if w_checks > 0 else 100.0
+        avg_sec = round(float(stats.get("window_duration_sum", 0.0)) / w_ok, 2) if w_ok > 0 else 0.0
 
-    public_svcs = {}
-    for sk, sv in (state.get("services") or {}).items():
-        public_svcs[sk] = {
-            "label": sv.get("label"),
-            "endpoint": sv.get("endpoint"),
-            "ok": sv.get("ok"),
-            "latency_sec": sv.get("latency_sec", 0.0),
-            "last_checked": sv.get("last_checked", ""),
-            "error": sv.get("error", ""),
-            "acked": bool(sv.get("acked")),
-            "acked_by": sv.get("acked_by", ""),
-            "consecutive_failures": int(sv.get("consecutive_failures") or 0),
+        public_svcs = {}
+        for sk, sv in (state.get("services") or {}).items():
+            public_svcs[sk] = {
+                "label": sv.get("label"),
+                "endpoint": sv.get("endpoint"),
+                "ok": sv.get("ok"),
+                "latency_sec": sv.get("latency_sec", 0.0),
+                "last_checked": sv.get("last_checked", ""),
+                "error": sv.get("error", ""),
+                "acked": bool(sv.get("acked")),
+                "acked_by": sv.get("acked_by", ""),
+                "consecutive_failures": int(sv.get("consecutive_failures") or 0),
+            }
+
+        ocr_h = state.get("ocr_health") or {}
+        public_payload = {
+            "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "last_ok": state.get("last_ok"),
+            "incident_acked": bool(state.get("incident_acked")),
+            "incident_acked_by": state.get("incident_acked_by", ""),
+            "mute_until_ts": float(state.get("mute_until_ts") or 0.0),
+            "pause_until_ts": float(state.get("pause_until_ts") or 0.0),
+            "paused_by": state.get("paused_by", ""),
+            "uptime_pct": uptime_pct,
+            "total_checks": w_checks,
+            "outages": int(stats.get("window_outages", 0)),
+            "last_duration_sec": float(stats.get("last_duration_sec", 0.0)),
+            "last_boot_sec": float(stats.get("last_boot_sec", 0.0)),
+            "last_auth_sec": float(stats.get("last_auth_sec", 0.0)),
+            "last_config_sec": float(stats.get("last_config_sec", 0.0)),
+            "avg_duration_sec": avg_sec,
+            "max_duration_sec": float(stats.get("window_max_sec", 0.0)),
+            "ssl_days_left": stats.get("ssl_days_left"),
+            "ssl_expires_at": stats.get("ssl_expires_at"),
+            "ocr_ok": ocr_h.get("ok"),
+            "ocr_summary": ocr_h.get("summary", "Pending"),
+            "services": public_svcs,
+            "latency_series": (state.get("latency_series") or [])[-90:],
+            "incidents": (state.get("incidents") or [])[-20:],
         }
 
-    ocr_h = state.get("ocr_health") or {}
-    public_payload = {
-        "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "last_ok": state.get("last_ok"),
-        "incident_acked": bool(state.get("incident_acked")),
-        "incident_acked_by": state.get("incident_acked_by", ""),
-        "mute_until_ts": float(state.get("mute_until_ts") or 0.0),
-        "uptime_pct": uptime_pct,
-        "total_checks": w_checks,
-        "outages": int(stats.get("window_outages", 0)),
-        "last_duration_sec": float(stats.get("last_duration_sec", 0.0)),
-        "last_boot_sec": float(stats.get("last_boot_sec", 0.0)),
-        "last_auth_sec": float(stats.get("last_auth_sec", 0.0)),
-        "last_config_sec": float(stats.get("last_config_sec", 0.0)),
-        "avg_duration_sec": avg_sec,
-        "max_duration_sec": float(stats.get("window_max_sec", 0.0)),
-        "ssl_days_left": stats.get("ssl_days_left"),
-        "ssl_expires_at": stats.get("ssl_expires_at"),
-        "ocr_ok": ocr_h.get("ok"),
-        "ocr_summary": ocr_h.get("summary", "Pending"),
-        "services": public_svcs,
-        "latency_series": (state.get("latency_series") or [])[-90:],
-        "incidents": (state.get("incidents") or [])[-20:],
-    }
-
-    try:
-        headers = {
-            "Authorization": f"Bearer {gh_pat}",
-            "Accept": "application/vnd.github+json",
-            "X-GitHub-Api-Version": "2022-11-28",
-        }
-        api_url = f"https://api.github.com/repos/{repo}/contents/status.json"
-        cur = HTTP.get(f"{api_url}?ref=gh-pages", headers=headers, timeout=12)
-        body: dict[str, Any] = {
-            "message": "chore: update live status telemetry [skip ci]",
-            "content": base64.b64encode(json.dumps(public_payload, ensure_ascii=False, indent=2).encode("utf-8")).decode("ascii"),
-            "branch": "gh-pages",
-        }
-        if cur.status_code == 200:
-            body["sha"] = cur.json().get("sha")
-        put_r = HTTP.put(api_url, headers=headers, json=body, timeout=15)
-        if put_r.ok:
-            stats["last_pages_sync_ts"] = now_ts
-            save_state_obj(state)
-    except Exception as exc:
-        logger.debug("تعذر تحديث status.json على GitHub Pages: %s", exc)
+        try:
+            headers = {
+                "Authorization": f"Bearer {gh_pat}",
+                "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28",
+            }
+            api_url = f"https://api.github.com/repos/{repo}/contents/status.json"
+            cur = HTTP.get(f"{api_url}?ref=gh-pages", headers=headers, timeout=12)
+            body: dict[str, Any] = {
+                "message": "chore: update live status telemetry [skip ci]",
+                "content": base64.b64encode(json.dumps(public_payload, ensure_ascii=False, indent=2).encode("utf-8")).decode("ascii"),
+                "branch": "gh-pages",
+            }
+            if cur.status_code == 200:
+                body["sha"] = cur.json().get("sha")
+            put_r = HTTP.put(api_url, headers=headers, json=body, timeout=15)
+            if put_r.ok:
+                stats["last_pages_sync_ts"] = now_ts
+                save_state_obj(state)
+        except Exception as exc:
+            logger.debug("تعذر تحديث status.json على GitHub Pages: %s", exc)
 
 
 def format_history_text(state: dict[str, Any]) -> str:
@@ -1781,6 +1821,67 @@ def is_alerts_muted(state: dict[str, Any]) -> bool:
     return float(state.get("mute_until_ts") or 0.0) > time.time()
 
 
+def is_checks_paused(state: dict[str, Any]) -> bool:
+    return float(state.get("pause_until_ts") or 0.0) > time.time()
+
+
+_DIGIT_TRANS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
+
+
+def parse_pause_duration_minutes(raw_arg: str, default_mins: int = 5) -> Optional[int]:
+    cleaned = (raw_arg or "").translate(_DIGIT_TRANS).strip().lower()
+    if not cleaned:
+        return default_mins
+    mult = 1
+    for h_sfx in ("hours", "hour", "hrs", "hr", "h", "ساعة", "ساعات", "س"):
+        if cleaned.endswith(h_sfx):
+            cleaned = cleaned[: -len(h_sfx)].strip()
+            mult = 60
+            break
+    else:
+        for m_sfx in ("minutes", "minute", "mins", "min", "m", "دقيقة", "دقائق", "د"):
+            if cleaned.endswith(m_sfx):
+                cleaned = cleaned[: -len(m_sfx)].strip()
+                break
+    try:
+        val = float(cleaned)
+    except ValueError:
+        return None
+    if val <= 0:
+        return None
+    return max(1, min(720, int(round(val * mult))))
+
+
+def apply_checks_pause(
+    state: dict[str, Any],
+    mins: int,
+    who: str,
+    logger: logging.Logger,
+    extend: bool = False,
+) -> tuple[float, int]:
+    now_ts = time.time()
+    cur_until = float(state.get("pause_until_ts") or 0.0)
+    if extend and cur_until > now_ts:
+        target_ts = min(now_ts + (720 * 60), cur_until + (mins * 60))
+    else:
+        target_ts = now_ts + (mins * 60)
+    state["pause_until_ts"] = target_ts
+    state["paused_by"] = who
+    state["pause_active_notified"] = True
+    save_state_obj(state)
+    threading.Thread(target=publish_status_to_gh_pages, args=(state, logger, True), daemon=True).start()
+    total_rem_mins = max(1, int(round((target_ts - now_ts) / 60.0)))
+    return target_ts, total_rem_mins
+
+
+def clear_checks_pause(state: dict[str, Any], logger: logging.Logger) -> None:
+    state["pause_until_ts"] = 0.0
+    state["paused_by"] = ""
+    state["pause_active_notified"] = False
+    save_state_obj(state)
+    threading.Thread(target=publish_status_to_gh_pages, args=(state, logger, True), daemon=True).start()
+
+
 def build_status_report_text(state: dict[str, Any], header: str = "📊 RETA Portal Status (TaxOps)") -> str:
     stats = state.get("stats") or default_stats()
     w_checks = int(stats.get("window_checks", 0))
@@ -1826,6 +1927,11 @@ def build_status_report_text(state: dict[str, Any], header: str = "📊 RETA Por
     ssl_days = stats.get("ssl_days_left")
     if ssl_days is not None:
         lines.append(f"• SSL Certificate: Valid ({ssl_days} days left, exp {stats.get('ssl_expires_at')})")
+    if is_checks_paused(state):
+        rem_sec_p = max(1.0, float(state["pause_until_ts"]) - time.time())
+        until_p = datetime.fromtimestamp(float(state["pause_until_ts"])).strftime("%H:%M:%S")
+        p_by = state.get("paused_by") or "Telegram"
+        lines.append(f"• Login Checks: ⏸️ PAUSED ({format_human_duration(rem_sec_p)} left, until {until_p} by {p_by})")
     if is_alerts_muted(state):
         rem_m = max(1, int((float(state["mute_until_ts"]) - time.time()) // 60))
         lines.append(f"• Mute Mode: 🔕 Muted ({rem_m}m remaining)")
@@ -1882,12 +1988,15 @@ def start_telegram_bot_thread(
         text: str,
         photo_path: Optional[Path] = None,
         reply_to_message_id: Optional[int] = None,
+        reply_markup: Optional[dict[str, Any]] = None,
     ) -> None:
         try:
             if photo_path and photo_path.exists():
                 data_payload: dict[str, Any] = {"chat_id": chat_id, "caption": text[:1024]}
                 if reply_to_message_id:
                     data_payload["reply_to_message_id"] = reply_to_message_id
+                if reply_markup:
+                    data_payload["reply_markup"] = json.dumps(reply_markup)
                 with photo_path.open("rb") as f:
                     pr = bot_http.post(
                         f"https://api.telegram.org/bot{token}/sendPhoto",
@@ -1900,6 +2009,8 @@ def start_telegram_bot_thread(
             json_payload: dict[str, Any] = {"chat_id": chat_id, "text": text, "disable_web_page_preview": True}
             if reply_to_message_id:
                 json_payload["reply_to_message_id"] = reply_to_message_id
+            if reply_markup:
+                json_payload["reply_markup"] = reply_markup
             bot_http.post(
                 f"https://api.telegram.org/bot{token}/sendMessage",
                 json=json_payload,
@@ -1991,6 +2102,38 @@ def start_telegram_bot_thread(
                             threading.Thread(target=publish_status_to_gh_pages, args=(state, logger, True), daemon=True).start()
                             u_str = datetime.fromtimestamp(state["mute_until_ts"]).strftime("%H:%M")
                             send_bot_reply(cb_chat_id, f"🔕 Alerts Muted for 30m (until {u_str} Cairo) by {who_cb}.")
+                        elif cb_data.startswith("act:pause:"):
+                            sub_p = cb_data.split("act:pause:", 1)[1]
+                            if sub_p == "add5":
+                                target_ts_p, total_m_p = apply_checks_pause(state, 5, who_cb, logger, extend=True)
+                                until_s_p = datetime.fromtimestamp(target_ts_p).strftime("%H:%M:%S")
+                                send_bot_reply(
+                                    cb_chat_id,
+                                    (
+                                        f"➕ تم تمديد إيقاف الفحص 5 دقائق إضافية (إجمالي المتبقي ~{total_m_p} دقيقة — حتى {until_s_p} بتوقيت القاهرة) بواسطة {who_cb}.\n"
+                                        "🔓 لن تقوم الأداة بأي تسجيل دخول حتى ينتهي الوقت أو تضغط ▶️ بالأسفل."
+                                    ),
+                                    reply_markup=PAUSE_INLINE_KEYBOARD,
+                                )
+                            elif sub_p.isdigit():
+                                p_mins = max(1, min(720, int(sub_p)))
+                                target_ts_p, _ = apply_checks_pause(state, p_mins, who_cb, logger, extend=False)
+                                until_s_p = datetime.fromtimestamp(target_ts_p).strftime("%H:%M:%S")
+                                send_bot_reply(
+                                    cb_chat_id,
+                                    (
+                                        f"⏸️ تم إيقاف الفحص وتسجيل الدخول التلقائي لمدة {p_mins} دقيقة (حتى {until_s_p} بتوقيت القاهرة) بواسطة {who_cb}.\n"
+                                        "🔓 يمكنك الآن استخدام البوابة بحرية دون الخروج من الجلسة."
+                                    ),
+                                    reply_markup=PAUSE_INLINE_KEYBOARD,
+                                )
+                        elif cb_data == "act:resume":
+                            clear_checks_pause(state, logger)
+                            send_bot_reply(
+                                cb_chat_id,
+                                f"▶️ تم استئناف الفحص التلقائي فوراً بواسطة {who_cb}!\n🔄 ستبدأ دورة الفحص خلال ثوانٍ.",
+                                reply_markup=RESUME_INLINE_KEYBOARD,
+                            )
                         elif cb_data == "act:check":
                             send_bot_reply(cb_chat_id, f"⏳ Running live RETA login check... (by {who_cb})")
 
@@ -2066,7 +2209,13 @@ def start_telegram_bot_thread(
                             reply_to_message_id=msg_id,
                         )
                     elif cmd == "/status":
-                        send_bot_reply(chat_id, f"{build_status_report_text(state)}{by_footer}", reply_to_message_id=msg_id)
+                        status_kb = PAUSE_INLINE_KEYBOARD if is_checks_paused(state) else RESUME_INLINE_KEYBOARD
+                        send_bot_reply(
+                            chat_id,
+                            f"{build_status_report_text(state)}{by_footer}",
+                            reply_to_message_id=msg_id,
+                            reply_markup=status_kb,
+                        )
                     elif cmd == "/report":
                         send_bot_reply(
                             chat_id,
@@ -2197,6 +2346,51 @@ def start_telegram_bot_thread(
                             f"👷 Incident Acknowledged by {who_display}!\nRepeat failure alerts & auto-escalation calls are paused until RETA recovers.",
                             reply_to_message_id=msg_id,
                         )
+                    elif cmd == "/pause":
+                        raw_tail = text[len(text.split()[0]) :].strip()
+                        p_mins_cmd = parse_pause_duration_minutes(raw_tail, default_mins=5)
+                        if p_mins_cmd is None:
+                            send_bot_reply(
+                                chat_id,
+                                (
+                                    "⚠️ صيغة المدة غير صحيحة.\n"
+                                    "أمثلة الاستخدام:\n"
+                                    "• /pause — إيقاف 5 دقائق (افتراضي)\n"
+                                    "• /pause 15 — إيقاف 15 دقيقة\n"
+                                    "• /pause 1h — إيقاف ساعة كاملة\n"
+                                    "أو اختر المدة بضغطة زر بالأسفل:"
+                                    f"{by_footer}"
+                                ),
+                                reply_to_message_id=msg_id,
+                                reply_markup=PAUSE_INLINE_KEYBOARD,
+                            )
+                        else:
+                            t_until, _ = apply_checks_pause(state, p_mins_cmd, who_display, logger, extend=False)
+                            until_clock = datetime.fromtimestamp(t_until).strftime("%H:%M:%S")
+                            send_bot_reply(
+                                chat_id,
+                                (
+                                    f"⏸️ تم إيقاف الفحص وتسجيل الدخول التلقائي لمدة {p_mins_cmd} دقيقة (حتى {until_clock} بتوقيت القاهرة) بواسطة {who_display}.\n"
+                                    "🔓 يمكنك الآن استخدام حساب البوابة بحرية دون الخروج من الجلسة (إذا كان هناك فحص جارٍ في هذه اللحظة سينتهي خلال ثوانٍ ولن يتكرر).\n"
+                                    "⏱️ سيعود الفحص التلقائي تلقائياً فور انتهاء الوقت، أو اضغط ▶️ بالأسفل للاستئناف في أي وقت."
+                                ),
+                                reply_to_message_id=msg_id,
+                                reply_markup=PAUSE_INLINE_KEYBOARD,
+                            )
+                    elif cmd in ("/resume", "/unpause"):
+                        was_paused = is_checks_paused(state)
+                        clear_checks_pause(state, logger)
+                        res_note = (
+                            f"▶️ تم استئناف الفحص التلقائي على مدار الساعة فوراً بواسطة {who_display}!\n🔄 ستبدأ دورة الفحص خلال ثوانٍ."
+                            if was_paused
+                            else f"✅ الفحص التلقائي يعمل بالفعل (غير متوقف){by_footer}"
+                        )
+                        send_bot_reply(
+                            chat_id,
+                            res_note,
+                            reply_to_message_id=msg_id,
+                            reply_markup=RESUME_INLINE_KEYBOARD,
+                        )
                     elif cmd == "/mute":
                         parts = text.split()
                         mins = 30
@@ -2255,6 +2449,8 @@ def start_telegram_bot_thread(
                         help_text = "\n".join(
                             [
                                 "🛡️ TaxOps RETA Monitor Bot Commands:",
+                                "/pause [mins] — Stop ALL logins & checks (e.g. /pause 10, /pause 1h)",
+                                "/resume — Resume 24/7 login checks immediately",
                                 "/status — Full status, 4-service matrix, SSL & SLA",
                                 "/services — Live check of Declarations, Debts & Claims",
                                 "/export — Download Excel/CSV SLA & Incident Report",
@@ -2263,7 +2459,7 @@ def start_telegram_bot_thread(
                                 "/oncall [@user|all] — Set tiered primary on-call shift",
                                 "/dashboard — Open 24/7 Live Web Status Page",
                                 "/ack — Acknowledge outage & stop repeat calls",
-                                "/mute [mins] — Pause alerts during maintenance (e.g. /mute 30)",
+                                "/mute [mins] — Mute alerts only while checks continue (/mute 30)",
                                 "/unmute — Resume alerts immediately",
                                 "/ssl — Inspect RETA SSL certificate expiry",
                                 "/simulate — Simulate outage (Telegram + TG Call ONLY)",
@@ -2607,6 +2803,56 @@ def run_monitor_loop(
             shared_browser: Optional[Browser] = None
 
             while True:
+                if not once and is_checks_paused(state):
+                    if shared_browser is not None:
+                        try:
+                            shared_browser.close()
+                        except Exception:
+                            pass
+                        shared_browser = None
+                    until_log = datetime.fromtimestamp(float(state.get("pause_until_ts") or 0.0)).strftime("%H:%M:%S")
+                    logger.info(
+                        "⏸️ الفحص التلقائي متوقف مؤقتاً حتى %s بواسطة %s — لن يتم إجراء أي تسجيل دخول.",
+                        until_log,
+                        state.get("paused_by") or "Telegram",
+                    )
+                    last_pause_hb = 0.0
+                    deadline_hit = False
+                    while is_checks_paused(state):
+                        if loop_deadline is not None and time.monotonic() >= (loop_deadline - 5.0):
+                            save_state_obj(state)
+                            publish_status_to_gh_pages(state, logger, force=True)
+                            logger.info("انتهت دورة العامل السحابي أثناء الإيقاف المؤقت — سيتم تسليم حالة الإيقاف للعامل التالي.")
+                            deadline_hit = True
+                            break
+                        if (time.monotonic() - last_pause_hb) >= 60.0:
+                            ping_deadman_heartbeat(logger)
+                            last_pause_hb = time.monotonic()
+                        rem_wait = float(state.get("pause_until_ts") or 0.0) - time.time()
+                        time.sleep(min(1.0, max(0.2, rem_wait)))
+                    if deadline_hit:
+                        break
+                    continue
+
+                just_auto_resumed = False
+                if not once and state.get("pause_active_notified") and not is_checks_paused(state):
+                    state["pause_active_notified"] = False
+                    state["pause_until_ts"] = 0.0
+                    state["paused_by"] = ""
+                    save_state_obj(state)
+                    just_auto_resumed = True
+                    logger.info("▶️ انتهت مدة الإيقاف المؤقت — استئناف الفحص التلقائي الآن.")
+                    dispatch_all_targets(
+                        state,
+                        (
+                            "▶️ انتهت مدة الإيقاف المؤقت — عادت أداة المراقبة للفحص التلقائي كل 30 ثانية.\n"
+                            "💡 لإيقاف الفحص مرة أخرى في أي وقت أرسل /pause [عدد الدقائق]"
+                        ),
+                        screenshot_path=None,
+                        logger=logger,
+                        include_sms=False,
+                    )
+
                 cycle_start = time.monotonic()
                 load_dotenv(ENV_PATH, override=True)
                 interval = int((os.getenv("CHECK_INTERVAL_SECONDS") or "30").strip() or "30")
@@ -2772,7 +3018,11 @@ def run_monitor_loop(
                     maybe_check_ocr_dependencies(state, result.ocr_urls, logger)
                     maybe_send_daily_digest(state, logger)
                     ping_deadman_heartbeat(logger)
-                    publish_status_to_gh_pages(state, logger, force=(prev_ok is False or svc_changed or last_svc_ts == 0.0))
+                    publish_status_to_gh_pages(
+                        state,
+                        logger,
+                        force=(prev_ok is False or svc_changed or last_svc_ts == 0.0 or just_auto_resumed),
+                    )
 
                     if once:
                         break
@@ -2855,7 +3105,11 @@ def run_monitor_loop(
                                 # Tier 2 Escalation always rings ALL configured engineers!
                                 send_telegram_voice_call(short_voice_sms_msg, logger, target_override=None)
 
-                    publish_status_to_gh_pages(state, logger, force=(consecutive_failures == 1))
+                    publish_status_to_gh_pages(
+                        state,
+                        logger,
+                        force=(consecutive_failures == 1 or just_auto_resumed),
+                    )
                     maybe_send_daily_digest(state, logger)
                     if once:
                         break
@@ -2868,6 +3122,8 @@ def run_monitor_loop(
                 wait_sec = round(next_run - time.monotonic(), 1)
                 logger.info("الانتظار %s ثانية حتى الفحص القادم (كل %d ثانية)...", wait_sec, interval)
                 while time.monotonic() < next_run:
+                    if is_checks_paused(state):
+                        break
                     load_dotenv(ENV_PATH, override=True)
                     if not (os.getenv("TELEGRAM_CHAT_ID") or "").strip():
                         if auto_discover_telegram_chat_id(logger, send_welcome=True) and bot_thread is None:
