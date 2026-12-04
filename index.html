@@ -38,6 +38,7 @@
       border: 1px solid var(--border); font-weight: 600; font-size: 1.15rem;
     }
     .banner.up { background: rgba(16, 185, 129, 0.12); border-color: rgba(16, 185, 129, 0.4); color: #34d399; }
+    .banner.paused { background: rgba(245, 158, 11, 0.14); border-color: rgba(245, 158, 11, 0.45); color: #fbbf24; }
     .banner.down { background: rgba(239, 68, 68, 0.14); border-color: rgba(239, 68, 68, 0.45); color: #f87171; }
     .grid {
       display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
@@ -198,7 +199,12 @@
         const svcs = d.services || {};
         const anySvcDown = Object.values(svcs).some(s => s && s.ok === false);
 
-        if (d.last_ok === false) {
+        const isPaused = d.pause_until_ts && (d.pause_until_ts * 1000 > Date.now());
+        if (isPaused) {
+          banner.className = "banner paused";
+          const remMins = Math.max(1, Math.ceil((d.pause_until_ts * 1000 - Date.now()) / 60000));
+          bText.textContent = `⏸️ Automated Login Checks Paused (${remMins}m remaining — Manual Portal Session Active)`;
+        } else if (d.last_ok === false) {
           banner.className = "banner down";
           bText.textContent = "🔴 Full Login / Portal Outage Detected — TaxOps Paged";
         } else if (anySvcDown) {
