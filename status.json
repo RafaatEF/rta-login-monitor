@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-04 23:55:15",
+  "updated_at": "2026-12-05 00:00:16",
   "last_ok": true,
   "incident_acked": false,
   "incident_acked_by": "",
@@ -7,15 +7,15 @@
   "pause_until_ts": 0.0,
   "paused_by": "",
   "uptime_pct": 100.0,
-  "total_checks": 1290,
+  "total_checks": 1297,
   "outages": 0,
-  "last_duration_sec": 56.34,
-  "last_boot_sec": 47.38,
-  "last_auth_sec": 1.66,
-  "last_config_sec": 4.03,
+  "last_duration_sec": 14.25,
+  "last_boot_sec": 8.29,
+  "last_auth_sec": 1.55,
+  "last_config_sec": 3.04,
   "avg_duration_sec": 24.73,
   "max_duration_sec": 76.04,
-  "ssl_days_left": 168,
+  "ssl_days_left": 167,
   "ssl_expires_at": "2027-05-20",
   "ocr_ok": true,
   "ocr_summary": "Healthy (3 endpoints)",
@@ -24,8 +24,8 @@
       "label": "Tax Declarations (getuserdeclarations)",
       "endpoint": "/be/retaapp/getuserdeclarations",
       "ok": true,
-      "latency_sec": 0.95,
-      "last_checked": "2026-12-04 23:55:15",
+      "latency_sec": 0.72,
+      "last_checked": "2026-12-04 23:59:58",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -35,8 +35,8 @@
       "label": "Debt Units Claims (getmydebtunitsclaims)",
       "endpoint": "/be/retaapp/getmydebtunitsclaims",
       "ok": true,
-      "latency_sec": 2.15,
-      "last_checked": "2026-12-04 23:55:15",
+      "latency_sec": 2.05,
+      "last_checked": "2026-12-04 23:59:58",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -46,8 +46,8 @@
       "label": "User Claims & Payments (getclaimsuser)",
       "endpoint": "/be/retaapp/getclaimsuser",
       "ok": true,
-      "latency_sec": 1.19,
-      "last_checked": "2026-12-04 23:55:15",
+      "latency_sec": 0.93,
+      "last_checked": "2026-12-04 23:59:58",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -55,62 +55,6 @@
     }
   },
   "latency_series": [
-    {
-      "t": "22:53:28",
-      "ok": true,
-      "total": 21.49,
-      "boot": 13.57,
-      "auth": 1.87,
-      "config": 4.7
-    },
-    {
-      "t": "22:54:23",
-      "ok": true,
-      "total": 19.6,
-      "boot": 12.48,
-      "auth": 1.73,
-      "config": 3.98
-    },
-    {
-      "t": "22:54:49",
-      "ok": true,
-      "total": 22.61,
-      "boot": 14.14,
-      "auth": 1.87,
-      "config": 3.43
-    },
-    {
-      "t": "22:55:15",
-      "ok": true,
-      "total": 18.87,
-      "boot": 12.2,
-      "auth": 1.74,
-      "config": 3.56
-    },
-    {
-      "t": "22:55:50",
-      "ok": true,
-      "total": 23.33,
-      "boot": 13.68,
-      "auth": 2.08,
-      "config": 4.46
-    },
-    {
-      "t": "22:56:17",
-      "ok": true,
-      "total": 20.28,
-      "boot": 11.73,
-      "auth": 1.82,
-      "config": 3.56
-    },
-    {
-      "t": "22:56:48",
-      "ok": true,
-      "total": 20.96,
-      "boot": 11.63,
-      "auth": 1.84,
-      "config": 4.31
-    },
     {
       "t": "22:57:15",
       "ok": true,
@@ -774,6 +718,62 @@
       "boot": 47.38,
       "auth": 1.66,
       "config": 4.03
+    },
+    {
+      "t": "23:55:50",
+      "ok": true,
+      "total": 16.5,
+      "boot": 9.98,
+      "auth": 1.52,
+      "config": 3.55
+    },
+    {
+      "t": "23:56:55",
+      "ok": true,
+      "total": 52.78,
+      "boot": 44.96,
+      "auth": 1.55,
+      "config": 3.15
+    },
+    {
+      "t": "23:57:14",
+      "ok": true,
+      "total": 15.5,
+      "boot": 8.63,
+      "auth": 2.13,
+      "config": 3.34
+    },
+    {
+      "t": "23:57:44",
+      "ok": true,
+      "total": 15.49,
+      "boot": 9.14,
+      "auth": 1.54,
+      "config": 3.44
+    },
+    {
+      "t": "23:58:50",
+      "ok": true,
+      "total": 51.36,
+      "boot": 44.67,
+      "auth": 1.56,
+      "config": 3.76
+    },
+    {
+      "t": "23:59:58",
+      "ok": true,
+      "total": 16.81,
+      "boot": 8.63,
+      "auth": 1.63,
+      "config": 3.37
+    },
+    {
+      "t": "00:00:15",
+      "ok": true,
+      "total": 14.25,
+      "boot": 8.29,
+      "auth": 1.55,
+      "config": 3.04
     }
   ],
   "incidents": [
