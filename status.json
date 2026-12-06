@@ -1,19 +1,19 @@
 {
-  "updated_at": "2026-12-06 22:42:50",
-  "last_ok": false,
+  "updated_at": "2026-12-06 22:43:28",
+  "last_ok": true,
   "incident_acked": false,
   "incident_acked_by": "",
   "mute_until_ts": 1795988823.4926705,
   "pause_until_ts": 0.0,
   "paused_by": "",
   "uptime_pct": 99.91,
-  "total_checks": 1170,
+  "total_checks": 1171,
   "outages": 1,
-  "last_duration_sec": 19.33,
-  "last_boot_sec": 12.43,
-  "last_auth_sec": 1.78,
-  "last_config_sec": 3.71,
-  "avg_duration_sec": 25.68,
+  "last_duration_sec": 20.18,
+  "last_boot_sec": 13.25,
+  "last_auth_sec": 1.77,
+  "last_config_sec": 3.93,
+  "avg_duration_sec": 25.67,
   "max_duration_sec": 75.12,
   "ssl_days_left": 166,
   "ssl_expires_at": "2027-05-20",
@@ -24,8 +24,8 @@
       "label": "Tax Declarations (getuserdeclarations)",
       "endpoint": "/be/retaapp/getuserdeclarations",
       "ok": true,
-      "latency_sec": 0.83,
-      "last_checked": "2026-12-06 22:38:05",
+      "latency_sec": 0.88,
+      "last_checked": "2026-12-06 22:43:28",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -35,8 +35,8 @@
       "label": "Debt Units Claims (getmydebtunitsclaims)",
       "endpoint": "/be/retaapp/getmydebtunitsclaims",
       "ok": true,
-      "latency_sec": 2.23,
-      "last_checked": "2026-12-06 22:38:05",
+      "latency_sec": 2.07,
+      "last_checked": "2026-12-06 22:43:28",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -46,8 +46,8 @@
       "label": "User Claims & Payments (getclaimsuser)",
       "endpoint": "/be/retaapp/getclaimsuser",
       "ok": true,
-      "latency_sec": 1.0,
-      "last_checked": "2026-12-06 22:38:05",
+      "latency_sec": 1.12,
+      "last_checked": "2026-12-06 22:43:28",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -55,14 +55,6 @@
     }
   },
   "latency_series": [
-    {
-      "t": "21:41:30",
-      "ok": true,
-      "total": 55.08,
-      "boot": 46.45,
-      "auth": 1.64,
-      "config": 3.75
-    },
     {
       "t": "21:41:52",
       "ok": true,
@@ -774,6 +766,14 @@
       "boot": 0.0,
       "auth": 0.0,
       "config": 0.0
+    },
+    {
+      "t": "22:43:28",
+      "ok": true,
+      "total": 20.18,
+      "boot": 13.25,
+      "auth": 1.77,
+      "config": 3.93
     }
   ],
   "incidents": [
@@ -870,8 +870,8 @@
     },
     {
       "started_at": "2026-12-06 22:42:42",
-      "ended_at": null,
-      "duration_str": "Ongoing 🔴",
+      "ended_at": "2026-12-06 22:43:28",
+      "duration_str": "45s",
       "layer": "🌐 Frontend / Network / WAF Layer",
       "acked_by": ""
     }
