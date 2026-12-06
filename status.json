@@ -1,19 +1,19 @@
 {
-  "updated_at": "2026-12-06 18:31:42",
+  "updated_at": "2026-12-06 18:37:06",
   "last_ok": true,
   "incident_acked": false,
   "incident_acked_by": "",
   "mute_until_ts": 1795988823.4926705,
-  "pause_until_ts": 1796575002.9946742,
-  "paused_by": "Mohamed Salem (@Neqvix)",
+  "pause_until_ts": 0.0,
+  "paused_by": "",
   "uptime_pct": 100.0,
-  "total_checks": 794,
+  "total_checks": 796,
   "outages": 0,
-  "last_duration_sec": 51.32,
-  "last_boot_sec": 44.03,
-  "last_auth_sec": 2.36,
-  "last_config_sec": 3.56,
-  "avg_duration_sec": 25.83,
+  "last_duration_sec": 14.85,
+  "last_boot_sec": 8.06,
+  "last_auth_sec": 1.53,
+  "last_config_sec": 3.86,
+  "avg_duration_sec": 25.81,
   "max_duration_sec": 64.85,
   "ssl_days_left": 166,
   "ssl_expires_at": "2027-05-20",
@@ -24,8 +24,8 @@
       "label": "Tax Declarations (getuserdeclarations)",
       "endpoint": "/be/retaapp/getuserdeclarations",
       "ok": true,
-      "latency_sec": 0.71,
-      "last_checked": "2026-12-06 18:31:33",
+      "latency_sec": 0.76,
+      "last_checked": "2026-12-06 18:37:03",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -35,8 +35,8 @@
       "label": "Debt Units Claims (getmydebtunitsclaims)",
       "endpoint": "/be/retaapp/getmydebtunitsclaims",
       "ok": true,
-      "latency_sec": 1.96,
-      "last_checked": "2026-12-06 18:31:33",
+      "latency_sec": 1.94,
+      "last_checked": "2026-12-06 18:37:03",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -46,8 +46,8 @@
       "label": "User Claims & Payments (getclaimsuser)",
       "endpoint": "/be/retaapp/getclaimsuser",
       "ok": true,
-      "latency_sec": 0.8,
-      "last_checked": "2026-12-06 18:31:33",
+      "latency_sec": 0.9,
+      "last_checked": "2026-12-06 18:37:03",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -55,22 +55,6 @@
     }
   },
   "latency_series": [
-    {
-      "t": "17:12:54",
-      "ok": true,
-      "total": 16.74,
-      "boot": 9.61,
-      "auth": 1.78,
-      "config": 3.93
-    },
-    {
-      "t": "17:13:24",
-      "ok": true,
-      "total": 16.24,
-      "boot": 9.32,
-      "auth": 1.69,
-      "config": 3.79
-    },
     {
       "t": "17:13:57",
       "ok": true,
@@ -774,6 +758,22 @@
       "boot": 44.03,
       "auth": 2.36,
       "config": 3.56
+    },
+    {
+      "t": "18:31:58",
+      "ok": true,
+      "total": 22.04,
+      "boot": 15.6,
+      "auth": 1.66,
+      "config": 3.43
+    },
+    {
+      "t": "18:37:03",
+      "ok": true,
+      "total": 14.85,
+      "boot": 8.06,
+      "auth": 1.53,
+      "config": 3.86
     }
   ],
   "incidents": [
