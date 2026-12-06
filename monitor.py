@@ -250,6 +250,95 @@ def _build_reta_api_payload_and_mode(
     return "{}", "reta_std"
 
 
+def _extract_sibling_err_msg(d: dict[str, Any], root: Optional[dict[str, Any]] = None) -> str:
+    msg_keys = (
+        "status_message_en",
+        "status_message_ar",
+        "status_message",
+        "responseMessage",
+        "response_message",
+        "errorMessage",
+        "error_message",
+        "errorDescription",
+        "error_description",
+        "faultString",
+        "faultstring",
+        "message_en",
+        "message_ar",
+        "message",
+    )
+    parts: list[str] = []
+    for src in (d, root if isinstance(root, dict) else {}):
+        for mk in msg_keys:
+            val = src.get(mk)
+            if isinstance(val, str):
+                s = val.strip()
+                if s and s.lower() not in ("ok", "success", "successful", "none", "null") and s not in parts:
+                    parts.append(s)
+        if parts:
+            break
+    return " | ".join(parts[:2])
+
+
+def detect_json_payload_error(payload: Any, _root: Optional[dict[str, Any]] = None, _depth: int = 0) -> Optional[str]:
+    """
+    Deeply inspect JSON API responses so that EVEN IF HTTP=200 and outer responseCode='200',
+    any inner application error code (e.g. status_code='9999', errorCode='9999', General error,
+    isError=true, success=false) is caught and reported.
+    """
+    if _depth > 5 or not isinstance(payload, dict):
+        return None
+    root = _root if _root is not None else payload
+
+    # 1. Explicit status_code / responseCode / returnCode / errorCode fields on this object
+    for k, v in payload.items():
+        if v is None or isinstance(v, (dict, list)):
+            continue
+        k_norm = str(k).strip().lower().replace("-", "_")
+        v_str = str(v).strip()
+        v_low = v_str.lower()
+
+        if k_norm in ("status_code", "statuscode"):
+            # "0" / "200" / "" = OK; "90" is handled by manual-session preemption guard
+            if v_str not in ("", "0", "00", "200") and v_low not in ("ok", "success", "90"):
+                msg = _extract_sibling_err_msg(payload, root)
+                return f"{k}={v_str}" + (f" ({msg})" if msg else "")
+
+        elif k_norm in ("response_code", "responsecode", "return_code", "returncode"):
+            if v_str not in ("", "0", "00", "000", "200") and v_low not in ("ok", "success"):
+                msg = _extract_sibling_err_msg(payload, root)
+                return f"{k}={v_str}" + (f" ({msg})" if msg else "")
+
+        elif k_norm in ("error_code", "errorcode", "err_code", "errcode", "fault_code", "faultcode"):
+            if v_str not in ("", "0", "00", "200") and v_low not in ("none", "null", "false", "ok"):
+                msg = _extract_sibling_err_msg(payload, root)
+                return f"{k}={v_str}" + (f" ({msg})" if msg else "")
+
+        elif k_norm in ("is_error", "iserror", "has_error", "haserror"):
+            if v is True or v_low == "true":
+                msg = _extract_sibling_err_msg(payload, root)
+                return f"{k}=true" + (f" ({msg})" if msg else "")
+
+        elif _depth == 0 and k_norm in ("success", "ok") and v is False:
+            msg = _extract_sibling_err_msg(payload, root)
+            return f"{k}=false" + (f" ({msg})" if msg else "")
+
+        elif k_norm in ("error_message", "errormessage", "faultstring", "fault_string"):
+            if v_str and v_low not in ("none", "null", "ok", "success"):
+                return f"{k}: {v_str[:140]}"
+
+    # 2. Recurse into envelope/metadata sub-objects (Message, Header, Data, emcMapOutput, status, error, etc.)
+    skip_bulk_arrays = {"featuredata", "coordinates", "geometry", "items", "rows", "declarations", "claims", "units"}
+    for k, v in payload.items():
+        if str(k).strip().lower() in skip_bulk_arrays:
+            continue
+        if isinstance(v, dict):
+            nested_err = detect_json_payload_error(v, _root=root, _depth=_depth + 1)
+            if nested_err:
+                return nested_err
+    return None
+
+
 def probe_external_http_url(entry: dict[str, Any]) -> dict[str, Any]:
     target_url = str(entry.get("url") or "").strip()
     parsed = urlparse(target_url)
@@ -274,6 +363,20 @@ def probe_external_http_url(entry: dict[str, Any]) -> dict[str, Any]:
             )
             lat = round(time.monotonic() - t0, 2)
             if (200 <= resp.status_code < 400) or resp.status_code in (401, 403, 405):
+                # Even on HTTP 200, if the response is JSON containing an application error code (e.g. 9999), catch it!
+                ct = (resp.headers.get("content-type") or "").lower()
+                if "json" in ct or resp.text.lstrip().startswith("{"):
+                    try:
+                        j_ext = resp.json()
+                        deep_err = detect_json_payload_error(j_ext)
+                        if deep_err:
+                            last_err = f"HTTP {resp.status_code} — {deep_err}"
+                            if attempt == 0:
+                                time.sleep(1.5)
+                                continue
+                            return {"ok": False, "latency_sec": lat, "error": last_err, "screenshot_path": None}
+                    except Exception:
+                        pass
                 return {"ok": True, "latency_sec": lat, "error": "", "screenshot_path": None}
             last_err = f"HTTP {resp.status_code}"
         except Exception as exc:
@@ -480,10 +583,13 @@ def _run_check_with_browser(
                     try:
                         cfg_body = resp.json()
                         cfg_code = str(cfg_body.get("status_code", "0"))
-                        if "confResp" in cfg_body and cfg_body.get("confResp"):
-                            post_login_state["config_ok"] = True
-                        elif cfg_code not in ("0", ""):
+                        deep_cfg_err = detect_json_payload_error(cfg_body)
+                        if cfg_code not in ("0", ""):
                             post_login_state["errors"].append(f"config status_code={cfg_code}")
+                        elif deep_cfg_err:
+                            post_login_state["errors"].append(f"config {deep_cfg_err}")
+                        elif "confResp" in cfg_body and cfg_body.get("confResp"):
+                            post_login_state["config_ok"] = True
                         else:
                             post_login_state["config_ok"] = True
                     except Exception:
@@ -846,18 +952,25 @@ def _run_check_with_browser(
                                 if st_c == "90" or "انتهت صلاحية الجلسة" in st_m:
                                     return {"ok": True, "preempted": True, "latency_sec": lat_api, "error": "", "screenshot_path": None}
 
-                                if mode == "emc_map":
+                                deep_err_api = detect_json_payload_error(j_obj)
+                                if deep_err_api:
+                                    last_err_api = f"HTTP {h_st} — {deep_err_api}"
+                                elif mode == "emc_map":
                                     msg_env = j_obj.get("Message") if isinstance(j_obj.get("Message"), dict) else {}
                                     d_env = msg_env.get("Data") if isinstance(msg_env.get("Data"), dict) else {}
                                     h_env = msg_env.get("Header") if isinstance(msg_env.get("Header"), dict) else {}
                                     r_code = str(d_env.get("responseCode") or h_env.get("responseCode") or "")
                                     h_code = str(h_env.get("responseCode") or "200")
-                                    if h_st == 200 and r_code == "200" and h_code == "200" and isinstance(d_env.get("emcMapOutput"), dict):
+                                    emc_out = d_env.get("emcMapOutput")
+                                    if (
+                                        h_st == 200
+                                        and r_code == "200"
+                                        and h_code == "200"
+                                        and isinstance(emc_out, dict)
+                                        and isinstance(emc_out.get("featureData"), list)
+                                    ):
                                         return {"ok": True, "latency_sec": lat_api, "error": "", "screenshot_path": None}
-                                    if st_c:
-                                        last_err_api = f"status_code={st_c} ({st_m or 'Map Backend Error'})"
-                                    else:
-                                        last_err_api = f"GIS/ESB responseCode={r_code or h_st} (Missing valid emcMapOutput)"
+                                    last_err_api = f"GIS/ESB responseCode={r_code or h_st} (Missing valid emcMapOutput.featureData)"
                                 elif mode == "config":
                                     if h_st == 200 and (j_obj.get("confResp") or st_c == "0"):
                                         return {"ok": True, "latency_sec": lat_api, "error": "", "screenshot_path": None}
@@ -872,9 +985,10 @@ def _run_check_with_browser(
                                         d_env = msg_env.get("Data") if isinstance(msg_env.get("Data"), dict) else {}
                                         h_env = msg_env.get("Header") if isinstance(msg_env.get("Header"), dict) else {}
                                         r_code = str(d_env.get("responseCode") or h_env.get("responseCode") or "")
-                                        if r_code == "200":
+                                        h_code = str(h_env.get("responseCode") or "200")
+                                        if r_code == "200" and h_code == "200":
                                             return {"ok": True, "latency_sec": lat_api, "error": "", "screenshot_path": None}
-                                        last_err_api = f"ESB responseCode={r_code or 'ERR'}"
+                                        last_err_api = f"ESB responseCode={r_code or h_code or 'ERR'}"
                                     elif h_st == 200 and st_c == "0":
                                         return {"ok": True, "latency_sec": lat_api, "error": "", "screenshot_path": None}
                                     else:
