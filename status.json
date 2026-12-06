@@ -1,18 +1,18 @@
 {
-  "updated_at": "2026-12-06 22:40:47",
-  "last_ok": true,
+  "updated_at": "2026-12-06 22:42:50",
+  "last_ok": false,
   "incident_acked": false,
   "incident_acked_by": "",
   "mute_until_ts": 1795988823.4926705,
   "pause_until_ts": 0.0,
   "paused_by": "",
-  "uptime_pct": 100.0,
-  "total_checks": 1168,
-  "outages": 0,
-  "last_duration_sec": 19.46,
-  "last_boot_sec": 11.93,
-  "last_auth_sec": 2.01,
-  "last_config_sec": 4.1,
+  "uptime_pct": 99.91,
+  "total_checks": 1170,
+  "outages": 1,
+  "last_duration_sec": 19.33,
+  "last_boot_sec": 12.43,
+  "last_auth_sec": 1.78,
+  "last_config_sec": 3.71,
   "avg_duration_sec": 25.68,
   "max_duration_sec": 75.12,
   "ssl_days_left": 166,
@@ -55,22 +55,6 @@
     }
   },
   "latency_series": [
-    {
-      "t": "21:40:02",
-      "ok": true,
-      "total": 17.44,
-      "boot": 8.51,
-      "auth": 1.74,
-      "config": 3.97
-    },
-    {
-      "t": "21:40:24",
-      "ok": true,
-      "total": 19.22,
-      "boot": 10.85,
-      "auth": 1.75,
-      "config": 3.39
-    },
     {
       "t": "21:41:30",
       "ok": true,
@@ -774,6 +758,22 @@
       "boot": 11.93,
       "auth": 2.01,
       "config": 4.1
+    },
+    {
+      "t": "22:42:29",
+      "ok": true,
+      "total": 19.33,
+      "boot": 12.43,
+      "auth": 1.78,
+      "config": 3.71
+    },
+    {
+      "t": "22:42:42",
+      "ok": false,
+      "total": 2.48,
+      "boot": 0.0,
+      "auth": 0.0,
+      "config": 0.0
     }
   ],
   "incidents": [
@@ -866,6 +866,13 @@
       "ended_at": null,
       "duration_str": "Ongoing 🔴",
       "layer": "🧩 Partial: Debt Units Claims (getmydebtunitsclaims)",
+      "acked_by": ""
+    },
+    {
+      "started_at": "2026-12-06 22:42:42",
+      "ended_at": null,
+      "duration_str": "Ongoing 🔴",
+      "layer": "🌐 Frontend / Network / WAF Layer",
       "acked_by": ""
     }
   ]
