@@ -17,6 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 import csv
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+import hashlib
 import io
 import json
 import logging
@@ -111,6 +112,177 @@ CORE_SERVICE_DEFS: dict[str, dict[str, str]] = {
     },
 }
 
+DEFAULT_DYNAMIC_URLS: list[dict[str, Any]] = [
+    {
+        "id": "mapdata",
+        "url": "https://services.rta.gov.eg/be/retaapp/getmapdata",
+        "label": "GIS Map Data (getmapdata)",
+        "spoken": "GIS Map Data Service",
+        "payload": None,
+    }
+]
+
+
+def is_reta_backend_url(raw_url: str) -> bool:
+    return "/be/retaapp/" in (raw_url or "").lower()
+
+
+def normalize_monitored_url(raw_url: str) -> Optional[str]:
+    u = (raw_url or "").strip().strip("<>\"'")
+    if not u:
+        return None
+    if u.startswith("/be/"):
+        base_rta = (os.getenv("RTA_URL") or "https://services.rta.gov.eg").strip().rstrip("/")
+        u = f"{base_rta}{u}"
+    elif not u.lower().startswith(("http://", "https://")):
+        u = f"https://{u}"
+    parsed = urlparse(u)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname or "." not in parsed.hostname:
+        return None
+    if parsed.username or parsed.password:
+        return None
+    return u
+
+
+def _default_label_and_spoken_for_url(clean_url: str, custom_label: str = "") -> tuple[str, str]:
+    parsed = urlparse(clean_url)
+    last_seg = (parsed.path or "").rstrip("/").rsplit("/", 1)[-1]
+    if custom_label.strip():
+        lbl = custom_label.strip()
+        if last_seg and last_seg.lower() not in lbl.lower() and is_reta_backend_url(clean_url):
+            lbl = f"{lbl} ({last_seg})"
+        ascii_words = "".join(ch if (ch.isascii() and (ch.isalnum() or ch == " ")) else " " for ch in lbl).split()
+        spoken = " ".join(ascii_words[:4]) + " Service" if ascii_words else f"RETA {last_seg or parsed.hostname} Service"
+        return lbl, spoken
+    if is_reta_backend_url(clean_url):
+        known_titles = {
+            "getmapdata": ("GIS Map Data (getmapdata)", "GIS Map Data Service"),
+            "getlookups": ("Portal Lookups (getlookups)", "Portal Lookups Service"),
+            "config": ("Attachment Config (config)", "Attachment Config Service"),
+            "getmobileconfp": ("Crypto Mobile Config (getmobileconfp)", "Mobile Config Service"),
+            "getunderpayment": ("Underpayment Inquiry (getunderpayment)", "Underpayment Service"),
+            "getclaim": ("Claim Details (getclaim)", "Claim Details Service"),
+            "getdeclarationdetails": ("Declaration Details (getdeclarationdetails)", "Declaration Details Service"),
+        }
+        if last_seg.lower() in known_titles:
+            return known_titles[last_seg.lower()]
+        return f"RETA API ({last_seg or 'endpoint'})", f"RETA {last_seg or 'API'} Service"
+    short_path = (parsed.path or "/").rstrip("/") or "/"
+    if len(short_path) > 28:
+        short_path = "..." + short_path[-25:]
+    disp = f"{parsed.hostname}{short_path if short_path != '/' else ''}"
+    return f"URL ({disp})", f"Monitored URL {parsed.hostname}"
+
+
+def get_custom_urls(state: Optional[dict[str, Any]]) -> list[dict[str, Any]]:
+    if not isinstance(state, dict):
+        return [dict(x) for x in DEFAULT_DYNAMIC_URLS]
+    raw_list = state.get("custom_urls")
+    if raw_list is None:
+        return [dict(x) for x in DEFAULT_DYNAMIC_URLS]
+    cleaned: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for item in raw_list:
+        if not isinstance(item, dict):
+            continue
+        u = normalize_monitored_url(str(item.get("url") or ""))
+        if not u:
+            continue
+        cid = str(item.get("id") or "").strip()
+        if not cid:
+            cid = "url_" + hashlib.sha1(u.lower().encode("utf-8")).hexdigest()[:8]
+        if cid in seen_ids or cid in CORE_SERVICE_DEFS:
+            continue
+        seen_ids.add(cid)
+        lbl, spk = _default_label_and_spoken_for_url(u, str(item.get("label") or ""))
+        cleaned.append(
+            {
+                "id": cid,
+                "url": u,
+                "label": str(item.get("label") or lbl),
+                "spoken": str(item.get("spoken") or spk),
+                "payload": item.get("payload"),
+            }
+        )
+    return cleaned
+
+
+def get_all_service_defs(state: Optional[dict[str, Any]] = None) -> dict[str, dict[str, str]]:
+    merged: dict[str, dict[str, str]] = {k: dict(v) for k, v in CORE_SERVICE_DEFS.items()}
+    for item in get_custom_urls(state):
+        u = item["url"]
+        parsed = urlparse(u)
+        endpoint_disp = parsed.path if is_reta_backend_url(u) else u
+        merged[item["id"]] = {
+            "label": item["label"],
+            "spoken": item["spoken"],
+            "endpoint": endpoint_disp or u,
+            "url": u,
+            "is_custom": "true",
+        }
+    return merged
+
+
+def _build_reta_api_payload_and_mode(
+    endpoint_url: str,
+    custom_payload: Optional[str],
+    corr_id: str,
+) -> tuple[str, str]:
+    if custom_payload and custom_payload.strip():
+        return custom_payload.strip(), "custom_json"
+    ep_name = (urlparse(endpoint_url).path or "").rstrip("/").rsplit("/", 1)[-1].lower()
+    if ep_name == "getmapdata":
+        payload_obj = {
+            "emcMapRequest": {
+                "mapLayer": "9",
+                "featureID": "0",
+                "mapOperation": "5",
+                "requestParameters": "30.0439503,31.2351815,30.0448497,31.2362185",
+            }
+        }
+        return json.dumps(payload_obj, separators=(",", ":")), "emc_map"
+    if ep_name == "config":
+        return json.dumps({"correlation_id": corr_id}, separators=(",", ":")), "config"
+    if ep_name == "getmobileconfp":
+        return "{}", "mobileconfp"
+    if ep_name in ("getunderpayment", "getclaim", "getdeunitdebit", "getdeclarationdetails"):
+        return json.dumps({"declaration_id": "1", "page": 1, "pageSize": 10}, separators=(",", ":")), "reta_std"
+    return "{}", "reta_std"
+
+
+def probe_external_http_url(entry: dict[str, Any]) -> dict[str, Any]:
+    target_url = str(entry.get("url") or "").strip()
+    parsed = urlparse(target_url)
+    last_err = "Unreachable"
+    lat = 0.0
+    for attempt in range(2):
+        t0 = time.monotonic()
+        try:
+            if parsed.scheme == "https":
+                ssl_info = check_ssl_certificate(target_url)
+                if int(ssl_info["days_left"]) < 0:
+                    return {
+                        "ok": False,
+                        "latency_sec": round(time.monotonic() - t0, 2),
+                        "error": f"SSL Certificate Expired ({ssl_info['expires_at']})",
+                        "screenshot_path": None,
+                    }
+            resp = HTTP.get(
+                target_url,
+                headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) TaxOpsMonitor/1.0"},
+                timeout=15,
+            )
+            lat = round(time.monotonic() - t0, 2)
+            if (200 <= resp.status_code < 400) or resp.status_code in (401, 403, 405):
+                return {"ok": True, "latency_sec": lat, "error": "", "screenshot_path": None}
+            last_err = f"HTTP {resp.status_code}"
+        except Exception as exc:
+            lat = round(time.monotonic() - t0, 2)
+            last_err = f"{exc.__class__.__name__}: {str(exc)[:120]}"
+        if attempt == 0:
+            time.sleep(1.5)
+    return {"ok": False, "latency_sec": lat, "error": last_err, "screenshot_path": None}
+
 
 @dataclass
 class CheckResult:
@@ -201,6 +373,7 @@ def _run_check_with_browser(
     start_time: float,
     capture_success_screenshot: bool = False,
     check_core_services: bool = False,
+    custom_urls: Optional[list[dict[str, Any]]] = None,
     logger: Optional[logging.Logger] = None,
 ) -> CheckResult:
     conf_state: dict[str, Any] = {"ok": False, "status": None}
@@ -593,6 +766,143 @@ def _run_check_with_browser(
 
                 core_results["debts"] = _probe_service("debts", _trigger_debts, wait_limit=20.0)
 
+            urls_to_probe = custom_urls if custom_urls is not None else (DEFAULT_DYNAMIC_URLS if check_core_services else [])
+            if urls_to_probe:
+                tok_str = str(body.get("token") or "")
+                corr_str = str(body.get("correlation_id") or "")
+
+                def _probe_reta_api_entry(entry: dict[str, Any]) -> dict[str, Any]:
+                    ep_url = str(entry["url"])
+                    body_str, mode = _build_reta_api_payload_and_mode(ep_url, entry.get("payload"), corr_str)
+                    sig_hex = hashlib.sha256(body_str.encode("utf-8")).hexdigest()
+                    last_err_api = "Unknown API Error"
+                    lat_api = 0.0
+                    for attempt in range(2):
+                        t_a0 = time.monotonic()
+                        try:
+                            ev_js = page.evaluate(
+                                """async ({endpointUrl, bodyStr, sigHex, tok, corr, fallbackCsrf}) => {
+                                    const ctrl = new AbortController();
+                                    const timer = setTimeout(() => ctrl.abort(), 20000);
+                                    try {
+                                        const csrf = window.sessionStorage.getItem('reta.transport.csrf.v1') || fallbackCsrf || '';
+                                        const resp = await fetch(endpointUrl, {
+                                            method: 'POST',
+                                            headers: {
+                                                'Content-Type': 'application/json',
+                                                'Accept': 'application/json',
+                                                'correlation_id': corr,
+                                                'authorizationbw': 'Bearer ' + tok,
+                                                'Authorization': 'Bearer ' + tok,
+                                                'x-csrf-token': csrf,
+                                                'signature': sigHex,
+                                            },
+                                            body: bodyStr,
+                                            signal: ctrl.signal,
+                                        });
+                                        const newCsrf = resp.headers.get('x-csrf-token') || '';
+                                        const txt = await resp.text();
+                                        let j = null;
+                                        try { j = JSON.parse(txt); } catch (e) {}
+                                        if (newCsrf && (!j || String(j.status_code) !== '90')) {
+                                            window.sessionStorage.setItem('reta.transport.csrf.v1', newCsrf);
+                                        }
+                                        return {okFetch: true, httpStatus: resp.status, newCsrf, json: j, raw: txt.slice(0, 240)};
+                                    } catch (err) {
+                                        return {okFetch: false, error: String(err)};
+                                    } finally {
+                                        clearTimeout(timer);
+                                    }
+                                }""",
+                                {
+                                    "endpointUrl": ep_url,
+                                    "bodyStr": body_str,
+                                    "sigHex": sig_hex,
+                                    "tok": tok_str,
+                                    "corr": corr_str,
+                                    "fallbackCsrf": conf_state.get("latest_csrf") or "",
+                                },
+                            )
+                        except Exception as eval_exc:
+                            ev_js = {"okFetch": False, "error": str(eval_exc)}
+                        lat_api = round(time.monotonic() - t_a0, 2)
+
+                        if ev_js.get("newCsrf"):
+                            conf_state["latest_csrf"] = ev_js["newCsrf"]
+
+                        if not ev_js.get("okFetch"):
+                            last_err_api = f"Request failed ({ev_js.get('error', 'timeout')[:120]})"
+                        else:
+                            h_st = int(ev_js.get("httpStatus") or 0)
+                            j_obj = ev_js.get("json")
+                            if isinstance(j_obj, dict):
+                                st_c = str(j_obj.get("status_code") or "")
+                                st_m = str(
+                                    j_obj.get("status_message_en")
+                                    or j_obj.get("status_message_ar")
+                                    or j_obj.get("status_message")
+                                    or ""
+                                )
+                                if st_c == "90" or "انتهت صلاحية الجلسة" in st_m:
+                                    return {"ok": True, "preempted": True, "latency_sec": lat_api, "error": "", "screenshot_path": None}
+
+                                if mode == "emc_map":
+                                    msg_env = j_obj.get("Message") if isinstance(j_obj.get("Message"), dict) else {}
+                                    d_env = msg_env.get("Data") if isinstance(msg_env.get("Data"), dict) else {}
+                                    h_env = msg_env.get("Header") if isinstance(msg_env.get("Header"), dict) else {}
+                                    r_code = str(d_env.get("responseCode") or h_env.get("responseCode") or "")
+                                    h_code = str(h_env.get("responseCode") or "200")
+                                    if h_st == 200 and r_code == "200" and h_code == "200" and isinstance(d_env.get("emcMapOutput"), dict):
+                                        return {"ok": True, "latency_sec": lat_api, "error": "", "screenshot_path": None}
+                                    if st_c:
+                                        last_err_api = f"status_code={st_c} ({st_m or 'Map Backend Error'})"
+                                    else:
+                                        last_err_api = f"GIS/ESB responseCode={r_code or h_st} (Missing valid emcMapOutput)"
+                                elif mode == "config":
+                                    if h_st == 200 and (j_obj.get("confResp") or st_c == "0"):
+                                        return {"ok": True, "latency_sec": lat_api, "error": "", "screenshot_path": None}
+                                    last_err_api = f"HTTP {h_st} status_code={st_c}"
+                                elif mode == "mobileconfp":
+                                    if h_st == 200 and j_obj.get("pk"):
+                                        return {"ok": True, "latency_sec": lat_api, "error": "", "screenshot_path": None}
+                                    last_err_api = f"HTTP {h_st} (missing pk)"
+                                else:
+                                    msg_env = j_obj.get("Message") if isinstance(j_obj.get("Message"), dict) else None
+                                    if h_st == 200 and msg_env is not None:
+                                        d_env = msg_env.get("Data") if isinstance(msg_env.get("Data"), dict) else {}
+                                        h_env = msg_env.get("Header") if isinstance(msg_env.get("Header"), dict) else {}
+                                        r_code = str(d_env.get("responseCode") or h_env.get("responseCode") or "")
+                                        if r_code == "200":
+                                            return {"ok": True, "latency_sec": lat_api, "error": "", "screenshot_path": None}
+                                        last_err_api = f"ESB responseCode={r_code or 'ERR'}"
+                                    elif h_st == 200 and st_c == "0":
+                                        return {"ok": True, "latency_sec": lat_api, "error": "", "screenshot_path": None}
+                                    else:
+                                        last_err_api = f"HTTP {h_st} status_code={st_c or '?'} ({st_m or 'Backend Error'})"
+                            else:
+                                last_err_api = f"HTTP {h_st} (Invalid JSON: {str(ev_js.get('raw') or '')[:80]})"
+
+                        if attempt == 0:
+                            page.wait_for_timeout(1500)
+
+                    ts_s = datetime.now().strftime("%Y%m%d_%H%M%S")
+                    shot_p = SCREENSHOTS_DIR / f"svc_{entry['id']}_fail_{ts_s}.png"
+                    try:
+                        page.screenshot(path=str(shot_p), full_page=False)
+                        prune_old_screenshots()
+                    except Exception:
+                        shot_p = None
+                    return {"ok": False, "latency_sec": lat_api, "error": last_err_api, "screenshot_path": shot_p}
+
+                for u_entry in urls_to_probe:
+                    if not isinstance(u_entry, dict) or not u_entry.get("id") or not u_entry.get("url"):
+                        continue
+                    uid = str(u_entry["id"])
+                    if is_reta_backend_url(str(u_entry["url"])):
+                        core_results[uid] = _probe_reta_api_entry(u_entry)
+                    else:
+                        core_results[uid] = probe_external_http_url(u_entry)
+
             if capture_success_screenshot:
                 ts_str = datetime.now().strftime("%Y%m%d_%H%M%S")
                 screenshot_path = SCREENSHOTS_DIR / f"live_{ts_str}.png"
@@ -703,6 +1013,7 @@ def check_rta_login(
     shared_browser: Optional[Browser] = None,
     capture_success_screenshot: bool = False,
     check_core_services: bool = False,
+    custom_urls: Optional[list[dict[str, Any]]] = None,
 ) -> CheckResult:
     load_dotenv(ENV_PATH, override=True)
 
@@ -732,6 +1043,7 @@ def check_rta_login(
                     start_time,
                     capture_success_screenshot=capture_success_screenshot,
                     check_core_services=check_core_services,
+                    custom_urls=custom_urls,
                     logger=logger,
                 )
 
@@ -747,6 +1059,8 @@ def check_rta_login(
                         start_time,
                         capture_success_screenshot=capture_success_screenshot,
                         check_core_services=check_core_services,
+                        custom_urls=custom_urls,
+                        logger=logger,
                     )
                 finally:
                     try:
@@ -1454,8 +1768,8 @@ def build_sla_csv_bytes(state: dict[str, Any]) -> bytes:
     writer.writerow(["Linked OCR Servers", ocr_h.get("summary", "Pending")])
 
     writer.writerow([])
-    writer.writerow(["Core Tax Microservice", "Endpoint", "Status", "Latency (s)", "Last Checked"])
-    for sk, meta in CORE_SERVICE_DEFS.items():
+    writer.writerow(["Core Tax Microservice / Monitored URL", "Endpoint / URL", "Status", "Latency (s)", "Last Checked"])
+    for sk, meta in get_all_service_defs(state).items():
         sv = (state.get("services") or {}).get(sk) or {}
         st_lbl = "UP" if sv.get("ok") is True else ("DOWN" if sv.get("ok") is False else "Pending")
         writer.writerow([meta["label"], meta["endpoint"], st_lbl, sv.get("latency_sec", 0.0), sv.get("last_checked", "")])
@@ -1559,7 +1873,7 @@ def default_stats() -> dict[str, Any]:
     }
 
 
-def default_services_state() -> dict[str, dict[str, Any]]:
+def default_services_state(state: Optional[dict[str, Any]] = None) -> dict[str, dict[str, Any]]:
     return {
         k: {
             "label": meta["label"],
@@ -1574,8 +1888,24 @@ def default_services_state() -> dict[str, dict[str, Any]]:
             "acked": False,
             "acked_by": "",
         }
-        for k, meta in CORE_SERVICE_DEFS.items()
+        for k, meta in get_all_service_defs(state).items()
     }
+
+
+def sync_services_state_with_defs(state: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    defs = get_all_service_defs(state)
+    defaults = default_services_state(state)
+    cur = state.get("services") if isinstance(state.get("services"), dict) else {}
+    synced: dict[str, dict[str, Any]] = {}
+    for sk, d_val in defaults.items():
+        entry = dict(d_val)
+        if sk in cur and isinstance(cur[sk], dict):
+            entry.update(cur[sk])
+        entry["label"] = defs[sk]["label"]
+        entry["endpoint"] = defs[sk]["endpoint"]
+        synced[sk] = entry
+    state["services"] = synced
+    return synced
 
 
 def load_state() -> dict[str, Any]:
@@ -1598,11 +1928,14 @@ def load_state() -> dict[str, Any]:
         "updated_at": "",
         "last_telegram_update_id": None,
         "extra_group_ids": [],
+        "custom_urls": [dict(x) for x in DEFAULT_DYNAMIC_URLS],
+        "custom_urls_rev": 0.0,
         "incidents": [],
         "latency_series": [],
-        "services": default_services_state(),
+        "services": {},
         "stats": default_stats(),
     }
+    base["services"] = default_services_state(base)
     local_loaded = False
     try:
         if STATE_PATH.exists():
@@ -1610,17 +1943,16 @@ def load_state() -> dict[str, Any]:
             if isinstance(loaded, dict):
                 local_loaded = True
                 merged_stats = {**default_stats(), **(loaded.get("stats") or {})}
-                merged_svcs = default_services_state()
-                for sk, sv in (loaded.get("services") or {}).items():
-                    if sk in merged_svcs and isinstance(sv, dict):
-                        merged_svcs[sk].update(sv)
+                raw_loaded_svcs = loaded.get("services") if isinstance(loaded.get("services"), dict) else {}
                 base.update(loaded)
+                base["custom_urls"] = get_custom_urls(base)
                 base["stats"] = merged_stats
-                base["services"] = merged_svcs
+                base["services"] = raw_loaded_svcs
+                sync_services_state_with_defs(base)
     except Exception:
         pass
 
-    # Hydrate Ack / Mute / Open Outage state from live GitHub Pages status.json so worker restarts never lose /ack!
+    # Hydrate Ack / Mute / Custom URLs / Open Outage state from live GitHub Pages status.json across worker relays!
     repo_env = (os.getenv("GITHUB_REPOSITORY") or "").strip()
     if repo_env:
         try:
@@ -1639,6 +1971,11 @@ def load_state() -> dict[str, Any]:
                 if r_rem.status_code == 200:
                     rem = r_rem.json()
             if isinstance(rem, dict):
+                rem_u_rev = float(rem.get("custom_urls_rev") or 0.0)
+                if rem_u_rev > float(base.get("custom_urls_rev") or 0.0) and isinstance(rem.get("custom_urls"), list):
+                    base["custom_urls"] = get_custom_urls({"custom_urls": rem["custom_urls"]})
+                    base["custom_urls_rev"] = rem_u_rev
+                    sync_services_state_with_defs(base)
                 rem_mute = float(rem.get("mute_until_ts") or 0.0)
                 if rem_mute > float(base.get("mute_until_ts") or 0.0):
                     base["mute_until_ts"] = rem_mute
@@ -1669,6 +2006,7 @@ def load_state() -> dict[str, Any]:
                     base["incidents"] = rem["incidents"][-20:]
         except Exception:
             pass
+    sync_services_state_with_defs(base)
     return base
 
 
@@ -1701,8 +2039,10 @@ def publish_status_to_gh_pages(state: dict[str, Any], logger: logging.Logger, fo
         uptime_pct = round((w_ok / w_checks) * 100, 2) if w_checks > 0 else 100.0
         avg_sec = round(float(stats.get("window_duration_sum", 0.0)) / w_ok, 2) if w_ok > 0 else 0.0
 
+        sync_services_state_with_defs(state)
         public_svcs = {}
-        for sk, sv in (state.get("services") or {}).items():
+        for sk in get_all_service_defs(state):
+            sv = (state.get("services") or {}).get(sk) or {}
             public_svcs[sk] = {
                 "label": sv.get("label"),
                 "endpoint": sv.get("endpoint"),
@@ -1724,6 +2064,8 @@ def publish_status_to_gh_pages(state: dict[str, Any], logger: logging.Logger, fo
             "mute_until_ts": float(state.get("mute_until_ts") or 0.0),
             "pause_until_ts": float(state.get("pause_until_ts") or 0.0),
             "paused_by": state.get("paused_by", ""),
+            "custom_urls": get_custom_urls(state),
+            "custom_urls_rev": max(1.0, float(state.get("custom_urls_rev") or 1.0)),
             "uptime_pct": uptime_pct,
             "total_checks": w_checks,
             "outages": int(stats.get("window_outages", 0)),
@@ -1796,10 +2138,12 @@ def acknowledge_active_incidents(
     context_text: str = "",
 ) -> str:
     ack_stamp = f"{who} at {datetime.now().strftime('%H:%M')}"
-    svcs = state.setdefault("services", default_services_state())
+    svcs = sync_services_state_with_defs(state)
+    all_defs = get_all_service_defs(state)
+    defaults_map = default_services_state(state)
     any_svc_acked = False
-    for sk, meta in CORE_SERVICE_DEFS.items():
-        sv = svcs.setdefault(sk, default_services_state()[sk])
+    for sk, meta in all_defs.items():
+        sv = svcs.setdefault(sk, defaults_map[sk])
         if sv.get("ok") is False or (meta["endpoint"] and meta["endpoint"] in context_text):
             sv["ok"] = False
             sv["consecutive_failures"] = max(1, int(sv.get("consecutive_failures") or 1))
@@ -1882,6 +2226,180 @@ def clear_checks_pause(state: dict[str, Any], logger: logging.Logger) -> None:
     threading.Thread(target=publish_status_to_gh_pages, args=(state, logger, True), daemon=True).start()
 
 
+def format_urls_list_text(state: dict[str, Any]) -> str:
+    svcs_map = sync_services_state_with_defs(state)
+    custom_list = get_custom_urls(state)
+    lines = [
+        "🔗 قائمة الروابط والخدمات المراقبة دورياً (كل 3 دقائق):",
+        "",
+        "🏛️ خدمات البوابة الأساسية (ثابتة):",
+    ]
+    for sk, meta in CORE_SERVICE_DEFS.items():
+        sv = svcs_map.get(sk) or {}
+        s_ok = sv.get("ok")
+        ic = "🟢" if s_ok is True else ("🔴" if s_ok is False else "⏳")
+        lat = f" ({sv.get('latency_sec', 0.0)}s)" if s_ok is not None else ""
+        lines.append(f"  • {ic} {meta['label']}{lat}")
+
+    lines.append("")
+    lines.append(f"🌐 الروابط الديناميكية القابلة للإضافة والحذف ({len(custom_list)}):")
+    if not custom_list:
+        lines.append("  ℹ️ لا توجد روابط ديناميكية مضافة حالياً.")
+    else:
+        for idx, item in enumerate(custom_list, 1):
+            uid = item["id"]
+            sv = svcs_map.get(uid) or {}
+            s_ok = sv.get("ok")
+            ic = "🟢" if s_ok is True else ("🔴" if s_ok is False else "⏳")
+            lat = f" ({sv.get('latency_sec', 0.0)}s)" if s_ok is not None else " (Pending)"
+            mode_tag = "🔐 RETA Auth API" if is_reta_backend_url(item["url"]) else "🌐 HTTP/SSL"
+            err_ln = f"\n     ❌ {sv.get('error')}" if (s_ok is False and sv.get("error")) else ""
+            lines.append(f"  #{idx} {ic} {item['label']}{lat}\n     [{mode_tag}] {item['url']}{err_ln}")
+
+    lines.extend(
+        [
+            "",
+            "💡 طريقة التحكم من تليجرام:",
+            "➕ إضافة رابط: /addurl https://... [اسم اختياري]",
+            "🗑️ حذف رابط: /delurl [رقم أو جزء من الرابط] (أو زر 🗑️ بالأسفل)",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def build_urls_inline_keyboard(state: dict[str, Any]) -> dict[str, Any]:
+    rows: list[list[dict[str, str]]] = []
+    for idx, item in enumerate(get_custom_urls(state)[:10], 1):
+        short_lbl = item["label"][:24]
+        rows.append([{"text": f"🗑️ حذف #{idx}: {short_lbl}", "callback_data": f"act:delurl:{item['id']}"[:64]}])
+    rows.append([{"text": "🔄 فحص كل الخدمات والروابط الآن", "callback_data": "act:services"}])
+    return {"inline_keyboard": rows}
+
+
+def add_monitored_url_entry(
+    state: dict[str, Any],
+    raw_tail: str,
+    logger: logging.Logger,
+) -> tuple[bool, str, Optional[dict[str, Any]]]:
+    tail = (raw_tail or "").strip()
+    if not tail:
+        return (
+            False,
+            (
+                "⚠️ يرجى كتابة الرابط بعد الأمر.\n"
+                "أمثلة:\n"
+                "• /addurl https://services.rta.gov.eg/be/retaapp/getmapdata\n"
+                "• /addurl https://services.rta.gov.eg/be/retaapp/getlookups قوائم البوابة\n"
+                "• /addurl https://www.rta.gov.eg/ الموقع الرسمي"
+            ),
+            None,
+        )
+
+    custom_payload: Optional[str] = None
+    brace_idx = tail.find("{")
+    if brace_idx > 0 and tail.rstrip().endswith("}"):
+        candidate_json = tail[brace_idx:].strip()
+        try:
+            parsed_j = json.loads(candidate_json)
+            if isinstance(parsed_j, dict):
+                custom_payload = json.dumps(parsed_j, separators=(",", ":"))
+                tail = tail[:brace_idx].strip()
+        except Exception:
+            return False, "❌ صيغة JSON الاختيارية غير صحيحة.", None
+
+    tokens = tail.split(None, 1)
+    raw_u = tokens[0]
+    custom_name = tokens[1].strip() if len(tokens) > 1 else ""
+    clean_u = normalize_monitored_url(raw_u)
+    if not clean_u:
+        return False, "❌ صيغة الرابط غير صحيحة! تأكد أنه يبدأ بـ https:// (وبدون بيانات سرية داخل الرابط).", None
+
+    # Check if already covered by the 3 built-in core UI endpoints
+    u_path_low = (urlparse(clean_u).path or "").rstrip("/").lower()
+    for meta in CORE_SERVICE_DEFS.values():
+        if is_reta_backend_url(clean_u) and u_path_low == meta["endpoint"].rstrip("/").lower():
+            return False, f"ℹ️ الرابط ({meta['endpoint']}) مُفعّل بالفعل ضمن الخدمات الأساسية الثابتة!", None
+
+    cur_list = get_custom_urls(state)
+    for existing in cur_list:
+        if existing["url"].rstrip("/").lower() == clean_u.rstrip("/").lower():
+            return False, f"ℹ️ هذا الرابط مضاف بالفعل للمراقبة باسم: {existing['label']}", None
+
+    if len(cur_list) >= 20:
+        return False, "⚠️ وصلت للحد الأقصى للروابط المخصصة (20 رابطاً). احذف رابطاً قديماً عبر /urls أولاً.", None
+
+    ep_seg = u_path_low.rsplit("/", 1)[-1]
+    if ep_seg == "getmapdata" and not any(x["id"] == "mapdata" for x in cur_list):
+        uid = "mapdata"
+    else:
+        uid = "url_" + hashlib.sha1(clean_u.lower().encode("utf-8")).hexdigest()[:8]
+
+    lbl, spk = _default_label_and_spoken_for_url(clean_u, custom_name)
+    new_item: dict[str, Any] = {
+        "id": uid,
+        "url": clean_u,
+        "label": lbl,
+        "spoken": spk,
+        "payload": custom_payload,
+    }
+    cur_list.append(new_item)
+    state["custom_urls"] = cur_list
+    state["custom_urls_rev"] = time.time()
+    sync_services_state_with_defs(state)
+    save_state_obj(state)
+    threading.Thread(target=publish_status_to_gh_pages, args=(state, logger, True), daemon=True).start()
+    return True, f"✅ تمت إضافة الرابط للمراقبة الدورية:\n• الاسم: {lbl}\n• الرابط: {clean_u}", new_item
+
+
+def delete_monitored_url_entry(
+    state: dict[str, Any],
+    selector: str,
+    logger: logging.Logger,
+) -> tuple[bool, str]:
+    sel = (selector or "").translate(_DIGIT_TRANS).strip().lstrip("#")
+    cur_list = get_custom_urls(state)
+    if not cur_list:
+        return False, "ℹ️ لا توجد روابط مخصصة حالياً لحذفها."
+    if not sel:
+        return False, "⚠️ حدد رقم الرابط من قائمة /urls (مثال: /delurl 1) أو اضغط زر 🗑️ مباشرة من /urls."
+
+    target_idx: Optional[int] = None
+    if sel.isdigit():
+        idx_1 = int(sel)
+        if 1 <= idx_1 <= len(cur_list):
+            target_idx = idx_1 - 1
+        else:
+            return False, f"⚠️ الرقم #{idx_1} غير موجود (لديك {len(cur_list)} رابط في /urls)."
+    else:
+        sel_low = sel.lower().rstrip("/")
+        for i, item in enumerate(cur_list):
+            if (
+                item["id"].lower() == sel_low
+                or item["url"].lower().rstrip("/") == sel_low
+                or sel_low in item["url"].lower()
+                or sel_low in item["label"].lower()
+            ):
+                target_idx = i
+                break
+
+    if target_idx is None:
+        return False, f"⚠️ لم يتم العثور على رابط يطابق '{selector}'. أرسل /urls لعرض القائمة وأزرار الحذف."
+
+    removed = cur_list.pop(target_idx)
+    state["custom_urls"] = cur_list
+    state["custom_urls_rev"] = time.time()
+    sync_services_state_with_defs(state)
+    # Close any open incident for the deleted URL so it doesn't stay 'Ongoing'
+    rem_ep = urlparse(removed["url"]).path if is_reta_backend_url(removed["url"]) else removed["url"]
+    for inc in state.get("incidents") or []:
+        if inc.get("ended_at") is None and (removed["label"] in (inc.get("layer") or "") or rem_ep in (inc.get("layer") or "")):
+            inc["ended_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            inc["duration_str"] = "Removed"
+    save_state_obj(state)
+    threading.Thread(target=publish_status_to_gh_pages, args=(state, logger, True), daemon=True).start()
+    return True, f"🗑️ تم حذف الرابط من المراقبة بنجاح:\n• {removed['label']}\n• {removed['url']}"
+
+
 def build_status_report_text(state: dict[str, Any], header: str = "📊 RETA Portal Status (TaxOps)") -> str:
     stats = state.get("stats") or default_stats()
     w_checks = int(stats.get("window_checks", 0))
@@ -1906,16 +2424,17 @@ def build_status_report_text(state: dict[str, Any], header: str = "📊 RETA Por
             f"📎 Config/Home {stats.get('last_config_sec', 0.0)}s"
         ),
     ]
-    svcs_map = state.get("services") or {}
-    if svcs_map:
-        lines.append("🧩 Core Portal Services (3m cycle):")
-        for sk in tuple(CORE_SERVICE_DEFS.keys()):
+    all_defs = get_all_service_defs(state)
+    svcs_map = sync_services_state_with_defs(state)
+    if all_defs:
+        lines.append("🧩 Core Services & Monitored URLs (3m cycle):")
+        for sk, meta in all_defs.items():
             sv = svcs_map.get(sk) or {}
             s_ok = sv.get("ok")
             icon = "🟢" if s_ok is True else ("🔴" if s_ok is False else "⏳")
             lat_txt = f"{sv.get('latency_sec', 0.0)}s" if s_ok is not None else "Pending"
             ack_tag = f" (👷 Acked: {sv.get('acked_by')})" if (s_ok is False and sv.get("acked")) else ""
-            short_lbl = CORE_SERVICE_DEFS[sk]["label"].split(" (")[0]
+            short_lbl = meta["label"].split(" (")[0] if sk in CORE_SERVICE_DEFS else meta["label"]
             lines.append(f"  {icon} {short_lbl}: {lat_txt}{ack_tag}")
     ocr_h = state.get("ocr_health") or {}
     if ocr_h.get("ok") is not None:
@@ -2020,6 +2539,36 @@ def start_telegram_bot_thread(
             logger.debug("فشل إرسال رد فوري للبوت: %s", exc)
 
     def poll_worker() -> None:
+        # Auto-sync Telegram Bot Menu commands on worker boot
+        try:
+            bot_http.post(
+                f"https://api.telegram.org/bot{token}/setMyCommands",
+                json={
+                    "commands": [
+                        {"command": "status", "description": "Full status, all services & URLs, SSL & SLA"},
+                        {"command": "urls", "description": "View & manage monitored URLs (with delete buttons)"},
+                        {"command": "addurl", "description": "Add URL to checks (/addurl https://... [name])"},
+                        {"command": "delurl", "description": "Remove URL from checks (/delurl 1 or URL)"},
+                        {"command": "pause", "description": "Pause ALL logins & checks (/pause 5, /pause 15)"},
+                        {"command": "resume", "description": "Resume 24/7 login checks immediately"},
+                        {"command": "services", "description": "Live check of all Core Services & URLs now"},
+                        {"command": "check", "description": "Run live login check + screenshot now"},
+                        {"command": "export", "description": "Download Excel/CSV SLA & Incident Report"},
+                        {"command": "dashboard", "description": "Open 24/7 Live Web Status Page"},
+                        {"command": "history", "description": "View recent RETA outage log & durations"},
+                        {"command": "ack", "description": "Acknowledge outage & stop repeat calls"},
+                        {"command": "mute", "description": "Mute alerts only while checks continue (/mute 30)"},
+                        {"command": "unmute", "description": "Resume alerts immediately"},
+                        {"command": "oncall", "description": "Set tiered primary on-call shift"},
+                        {"command": "ssl", "description": "Inspect RETA SSL certificate expiry"},
+                        {"command": "simulate", "description": "Simulate outage (Telegram + TG Call ONLY)"},
+                    ]
+                },
+                timeout=12,
+            )
+        except Exception:
+            pass
+
         # Advance past stale updates older than 90s on cold boot so we don't spam old queued commands
         offset: Optional[int] = state.get("last_telegram_update_id")
         allowed_json = json.dumps(["message", "channel_post", "callback_query"])
@@ -2134,6 +2683,14 @@ def start_telegram_bot_thread(
                                 f"▶️ تم استئناف الفحص التلقائي فوراً بواسطة {who_cb}!\n🔄 ستبدأ دورة الفحص خلال ثوانٍ.",
                                 reply_markup=RESUME_INLINE_KEYBOARD,
                             )
+                        elif cb_data.startswith("act:delurl:"):
+                            del_id = cb_data.split("act:delurl:", 1)[1].strip()
+                            ok_d, msg_d = delete_monitored_url_entry(state, del_id, logger)
+                            send_bot_reply(
+                                cb_chat_id,
+                                f"{msg_d}\n👤 بواسطة: {who_cb}\n\n{format_urls_list_text(state)}",
+                                reply_markup=build_urls_inline_keyboard(state),
+                            )
                         elif cb_data == "act:check":
                             send_bot_reply(cb_chat_id, f"⏳ Running live RETA login check... (by {who_cb})")
 
@@ -2149,22 +2706,40 @@ def start_telegram_bot_thread(
 
                             threading.Thread(target=_bg_cb_check, daemon=True).start()
                         elif cb_data == "act:services":
-                            send_bot_reply(cb_chat_id, f"⏳ Checking all 3 Core Tax Services... (by {who_cb})")
+                            all_defs_cb = get_all_service_defs(state)
+                            send_bot_reply(cb_chat_id, f"⏳ Checking Login + all {len(all_defs_cb)} Monitored Services & URLs... (by {who_cb})")
 
                             def _bg_cb_services(cid_t: str = cb_chat_id, who_t: str = who_cb) -> None:
-                                sr_all = check_rta_login(logger, shared_browser=None, capture_success_screenshot=True, check_core_services=True)
+                                cur_urls_snap = get_custom_urls(state)
+                                sr_all = check_rta_login(
+                                    logger,
+                                    shared_browser=None,
+                                    capture_success_screenshot=True,
+                                    check_core_services=True,
+                                    custom_urls=cur_urls_snap,
+                                )
                                 if not sr_all.success:
                                     send_bot_reply(cid_t, f"❌ Login Failed ({sr_all.duration_sec}s): {sr_all.reason}\n👤 Requested by: {who_t}", sr_all.screenshot_path)
                                 else:
-                                    sl = [f"🧩 RETA Core Services (Login: {sr_all.duration_sec}s 🟢):"]
+                                    defs_now = get_all_service_defs(state)
+                                    now_s = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                                    svcs_st = sync_services_state_with_defs(state)
+                                    sl = [f"🧩 RETA Services & Monitored URLs (Login: {sr_all.duration_sec}s 🟢):"]
                                     chosen_cb_shot = sr_all.screenshot_path
-                                    for sk in tuple(CORE_SERVICE_DEFS.keys()):
+                                    for sk, meta in defs_now.items():
                                         s_item = (sr_all.core_services or {}).get(sk) or {}
                                         s_ok_b = s_item.get("ok")
+                                        if s_ok_b is not None and sk in svcs_st:
+                                            svcs_st[sk]["ok"] = bool(s_ok_b)
+                                            svcs_st[sk]["latency_sec"] = float(s_item.get("latency_sec") or 0.0)
+                                            svcs_st[sk]["last_checked"] = now_s
+                                            svcs_st[sk]["error"] = "" if s_ok_b else str(s_item.get("error") or "")
                                         err_t = f" — {s_item.get('error')}" if not s_ok_b else ""
-                                        sl.append(f"• {CORE_SERVICE_DEFS[sk]['label']}: {'🟢 OK' if s_ok_b else '🔴 DOWN'} ({s_item.get('latency_sec', 0.0)}s){err_t}")
+                                        sl.append(f"• {meta['label']}: {'🟢 OK' if s_ok_b else '🔴 DOWN'} ({s_item.get('latency_sec', 0.0)}s){err_t}")
                                         if not s_ok_b and s_item.get("screenshot_path"):
                                             chosen_cb_shot = s_item["screenshot_path"]
+                                    save_state_obj(state)
+                                    threading.Thread(target=publish_status_to_gh_pages, args=(state, logger, True), daemon=True).start()
                                     sl.append(f"👤 Requested by: {who_t}")
                                     send_bot_reply(cid_t, "\n".join(sl), chosen_cb_shot)
 
@@ -2240,9 +2815,10 @@ def start_telegram_bot_thread(
 
                         threading.Thread(target=_bg_cmd_check, daemon=True).start()
                     elif cmd == "/services":
+                        all_defs_cmd = get_all_service_defs(state)
                         send_bot_reply(
                             chat_id,
-                            f"⏳ Testing Login + all 3 Core Tax Services (Declarations, Debts, Claims)...{by_footer}",
+                            f"⏳ Testing Login + all {len(all_defs_cmd)} Monitored Services & URLs...{by_footer}",
                             reply_to_message_id=msg_id,
                         )
 
@@ -2252,6 +2828,7 @@ def start_telegram_bot_thread(
                                 shared_browser=None,
                                 capture_success_screenshot=True,
                                 check_core_services=True,
+                                custom_urls=get_custom_urls(state),
                             )
                             if not svc_res.success:
                                 send_bot_reply(
@@ -2261,16 +2838,26 @@ def start_telegram_bot_thread(
                                     reply_to_message_id=mid_t,
                                 )
                             else:
-                                s_lines = [f"🧩 RETA Core Portal Services Live Check (Login: {svc_res.duration_sec}s 🟢):"]
+                                defs_now = get_all_service_defs(state)
+                                now_s = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                                svcs_st = sync_services_state_with_defs(state)
+                                s_lines = [f"🧩 RETA Services & Monitored URLs Live Check (Login: {svc_res.duration_sec}s 🟢):"]
                                 chosen_shot = svc_res.screenshot_path
-                                for sk in tuple(CORE_SERVICE_DEFS.keys()):
+                                for sk, meta in defs_now.items():
                                     sr = (svc_res.core_services or {}).get(sk) or {}
                                     ok_flag = sr.get("ok")
+                                    if ok_flag is not None and sk in svcs_st:
+                                        svcs_st[sk]["ok"] = bool(ok_flag)
+                                        svcs_st[sk]["latency_sec"] = float(sr.get("latency_sec") or 0.0)
+                                        svcs_st[sk]["last_checked"] = now_s
+                                        svcs_st[sk]["error"] = "" if ok_flag else str(sr.get("error") or "")
                                     ic = "🟢 OK" if ok_flag else "🔴 DOWN"
                                     err_tail = f" — {sr.get('error')}" if not ok_flag else ""
-                                    s_lines.append(f"• {CORE_SERVICE_DEFS[sk]['label']}: {ic} ({sr.get('latency_sec', 0.0)}s){err_tail}")
+                                    s_lines.append(f"• {meta['label']}: {ic} ({sr.get('latency_sec', 0.0)}s){err_tail}")
                                     if not ok_flag and sr.get("screenshot_path"):
                                         chosen_shot = sr["screenshot_path"]
+                                save_state_obj(state)
+                                threading.Thread(target=publish_status_to_gh_pages, args=(state, logger, True), daemon=True).start()
                                 send_bot_reply(
                                     cid_t,
                                     "\n".join(s_lines) + bf_t,
@@ -2279,6 +2866,98 @@ def start_telegram_bot_thread(
                                 )
 
                         threading.Thread(target=_bg_cmd_services, daemon=True).start()
+                    elif cmd in ("/urls", "/listurls"):
+                        send_bot_reply(
+                            chat_id,
+                            f"{format_urls_list_text(state)}{by_footer}",
+                            reply_to_message_id=msg_id,
+                            reply_markup=build_urls_inline_keyboard(state),
+                        )
+                    elif cmd == "/addurl":
+                        raw_tail_u = text[len(text.split()[0]) :].strip()
+                        ok_add, add_msg, added_item = add_monitored_url_entry(state, raw_tail_u, logger)
+                        if not ok_add or added_item is None:
+                            send_bot_reply(
+                                chat_id,
+                                f"{add_msg}{by_footer}",
+                                reply_to_message_id=msg_id,
+                                reply_markup=build_urls_inline_keyboard(state),
+                            )
+                        elif is_checks_paused(state) and is_reta_backend_url(added_item["url"]):
+                            send_bot_reply(
+                                chat_id,
+                                f"{add_msg}\n⏸️ نظراً لتفعيل /pause حالياً، سيتم فحص الرابط تلقائياً فور استئناف المراقبة دون مقاطعة جلستك.{by_footer}",
+                                reply_to_message_id=msg_id,
+                                reply_markup=build_urls_inline_keyboard(state),
+                            )
+                        else:
+                            send_bot_reply(
+                                chat_id,
+                                f"{add_msg}\n⏳ جارٍ إجراء فحص فوري للرابط المضاف للتحقق من سلامته...{by_footer}",
+                                reply_to_message_id=msg_id,
+                                reply_markup=build_urls_inline_keyboard(state),
+                            )
+
+                            def _bg_probe_added_url(
+                                cid_t: str = chat_id,
+                                mid_t: Optional[int] = msg_id,
+                                bf_t: str = by_footer,
+                                item_t: dict[str, Any] = added_item,
+                            ) -> None:
+                                uid_t = item_t["id"]
+                                if is_reta_backend_url(item_t["url"]):
+                                    pr_login = check_rta_login(
+                                        logger,
+                                        shared_browser=None,
+                                        capture_success_screenshot=False,
+                                        check_core_services=False,
+                                        custom_urls=[item_t],
+                                    )
+                                    if not pr_login.success:
+                                        send_bot_reply(
+                                            cid_t,
+                                            f"⚠️ تعذر إتمام الفحص الفوري للرابط ({item_t['label']}) بسبب فشل الدخول المؤقت: {pr_login.reason}{bf_t}",
+                                            pr_login.screenshot_path,
+                                            reply_to_message_id=mid_t,
+                                        )
+                                        return
+                                    u_res = (pr_login.core_services or {}).get(uid_t) or {"ok": False, "latency_sec": 0.0, "error": "No result"}
+                                else:
+                                    u_res = probe_external_http_url(item_t)
+
+                                svcs_st = sync_services_state_with_defs(state)
+                                if uid_t in svcs_st:
+                                    svcs_st[uid_t]["ok"] = bool(u_res.get("ok"))
+                                    svcs_st[uid_t]["latency_sec"] = float(u_res.get("latency_sec") or 0.0)
+                                    svcs_st[uid_t]["last_checked"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                                    svcs_st[uid_t]["error"] = "" if u_res.get("ok") else str(u_res.get("error") or "")
+                                    save_state_obj(state)
+                                    threading.Thread(target=publish_status_to_gh_pages, args=(state, logger, True), daemon=True).start()
+
+                                if u_res.get("ok"):
+                                    send_bot_reply(
+                                        cid_t,
+                                        f"🟢 نتيجة الفحص الفوري للرابط المضاف ({item_t['label']}): سليم ({u_res.get('latency_sec', 0.0)}s) ✅{bf_t}",
+                                        reply_to_message_id=mid_t,
+                                    )
+                                else:
+                                    send_bot_reply(
+                                        cid_t,
+                                        f"🔴 تنبيه: الرابط المضاف ({item_t['label']}) أرجع خطأ في الفحص الفوري ({u_res.get('latency_sec', 0.0)}s):\n❌ {u_res.get('error')}{bf_t}",
+                                        u_res.get("screenshot_path"),
+                                        reply_to_message_id=mid_t,
+                                    )
+
+                            threading.Thread(target=_bg_probe_added_url, daemon=True).start()
+                    elif cmd in ("/delurl", "/removeurl", "/rmurl"):
+                        raw_sel = text[len(text.split()[0]) :].strip()
+                        _, del_msg = delete_monitored_url_entry(state, raw_sel, logger)
+                        send_bot_reply(
+                            chat_id,
+                            f"{del_msg}\n\n{format_urls_list_text(state)}{by_footer}",
+                            reply_to_message_id=msg_id,
+                            reply_markup=build_urls_inline_keyboard(state),
+                        )
                     elif cmd == "/export":
                         try:
                             csv_bytes = build_sla_csv_bytes(state)
@@ -2451,8 +3130,11 @@ def start_telegram_bot_thread(
                                 "🛡️ TaxOps RETA Monitor Bot Commands:",
                                 "/pause [mins] — Stop ALL logins & checks (e.g. /pause 10, /pause 1h)",
                                 "/resume — Resume 24/7 login checks immediately",
-                                "/status — Full status, 4-service matrix, SSL & SLA",
-                                "/services — Live check of Declarations, Debts & Claims",
+                                "/urls — View & manage monitored URLs (with 🗑️ buttons)",
+                                "/addurl <url> [name] — Add any RETA or external URL to checks",
+                                "/delurl <#|url> — Remove a monitored URL anytime",
+                                "/status — Full status, services/URLs matrix, SSL & SLA",
+                                "/services — Live check of all Core Services & URLs",
                                 "/export — Download Excel/CSV SLA & Incident Report",
                                 "/check — Run live login check + screenshot now",
                                 "/history — View recent RETA outage log & durations",
@@ -2645,7 +3327,9 @@ def process_core_service_results(
     if not core_results:
         return False
 
-    svcs_state = state.setdefault("services", default_services_state())
+    all_defs = get_all_service_defs(state)
+    svcs_state = sync_services_state_with_defs(state)
+    defaults_map = default_services_state(state)
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     escalation_interval = int((os.getenv("ESCALATION_INTERVAL_SECONDS") or "180").strip() or "180")
     primary_oc = (state.get("primary_oncall") or "all").strip()
@@ -2653,10 +3337,10 @@ def process_core_service_results(
     any_transition = False
 
     for sk, res in core_results.items():
-        if sk not in CORE_SERVICE_DEFS:
+        if sk not in all_defs:
             continue
-        meta = CORE_SERVICE_DEFS[sk]
-        st = svcs_state.setdefault(sk, default_services_state()[sk])
+        meta = all_defs[sk]
+        st = svcs_state.setdefault(sk, defaults_map[sk])
         prev_ok = st.get("ok")
         is_ok = bool(res.get("ok"))
         st["latency_sec"] = float(res.get("latency_sec") or 0.0)
@@ -2878,15 +3562,18 @@ def run_monitor_loop(
                     or ((time.time() - last_svc_ts) >= services_interval)
                 )
 
+                active_custom_urls = get_custom_urls(state)
+                total_svc_count = len(CORE_SERVICE_DEFS) + len(active_custom_urls)
                 logger.info(
                     "بدء فحص تسجيل الدخول على %s %s...",
                     os.getenv("RTA_URL", "https://services.rta.gov.eg/"),
-                    "(شامل الخدمات الـ 3 الأساسية)" if due_for_services else "(فحص سريع)",
+                    f"(شامل {total_svc_count} خدمات وروابط)" if due_for_services else "(فحص سريع)",
                 )
                 result = check_rta_login(
                     logger,
                     shared_browser=shared_browser,
                     check_core_services=due_for_services,
+                    custom_urls=active_custom_urls if due_for_services else [],
                 )
 
                 # Feature 1: Instant Confirmation Retry on first failure to eliminate false alarms
