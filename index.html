@@ -215,11 +215,15 @@
           bText.textContent = "🟢 All RETA Login & Core Tax Services Operational";
         }
 
+        const dynamicSvcCards = Object.entries(svcs).map(([k, v]) => ({
+          name: (v && v.label) ? v.label.split(" (")[0] : k,
+          endpoint: (v && v.endpoint) || k,
+          ok: v ? v.ok : null,
+          lat: v ? v.latency_sec : null,
+        }));
         const svcItems = [
           { name: "Login & Attachment Config", endpoint: "/login + /config", ok: d.last_ok, lat: d.last_duration_sec },
-          { name: "Tax Declarations", endpoint: "/getuserdeclarations", ok: svcs.declarations?.ok, lat: svcs.declarations?.latency_sec },
-          { name: "Debt Units Claims", endpoint: "/getmydebtunitsclaims", ok: svcs.debts?.ok, lat: svcs.debts?.latency_sec },
-          { name: "User Claims & Payments", endpoint: "/getclaimsuser", ok: svcs.claims?.ok, lat: svcs.claims?.latency_sec },
+          ...dynamicSvcCards,
           { name: "ID / Passport OCR Servers", endpoint: d.ocr_summary || "Linked OCR Gateways", ok: d.ocr_ok, lat: null },
         ];
         document.getElementById("servicesGrid").innerHTML = svcItems.map(it => {
