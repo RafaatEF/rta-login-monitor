@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-07 22:05:54",
+  "updated_at": "2026-12-07 22:12:19",
   "last_ok": true,
   "incident_acked": false,
   "incident_acked_by": "",
@@ -17,25 +17,25 @@
   ],
   "custom_urls_rev": 1.0,
   "uptime_pct": 100.0,
-  "total_checks": 1000,
+  "total_checks": 998,
   "outages": 0,
-  "last_duration_sec": 17.56,
-  "last_boot_sec": 9.85,
-  "last_auth_sec": 1.99,
-  "last_config_sec": 4.22,
-  "avg_duration_sec": 23.06,
+  "last_duration_sec": 21.98,
+  "last_boot_sec": 12.04,
+  "last_auth_sec": 2.07,
+  "last_config_sec": 4.52,
+  "avg_duration_sec": 23.08,
   "max_duration_sec": 73.66,
   "ssl_days_left": 165,
   "ssl_expires_at": "2027-05-20",
   "ocr_ok": true,
-  "ocr_summary": "Healthy (3 endpoints)",
+  "ocr_summary": "Healthy",
   "services": {
     "declarations": {
       "label": "Tax Declarations (getuserdeclarations)",
       "endpoint": "/be/retaapp/getuserdeclarations",
       "ok": true,
-      "latency_sec": 0.85,
-      "last_checked": "2026-12-07 22:05:54",
+      "latency_sec": 0.99,
+      "last_checked": "2026-12-07 22:12:14",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -45,8 +45,8 @@
       "label": "Debt Units Claims (getmydebtunitsclaims)",
       "endpoint": "/be/retaapp/getmydebtunitsclaims",
       "ok": true,
-      "latency_sec": 2.04,
-      "last_checked": "2026-12-07 22:05:54",
+      "latency_sec": 2.22,
+      "last_checked": "2026-12-07 22:12:14",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -56,8 +56,8 @@
       "label": "User Claims & Payments (getclaimsuser)",
       "endpoint": "/be/retaapp/getclaimsuser",
       "ok": true,
-      "latency_sec": 1.42,
-      "last_checked": "2026-12-07 22:05:54",
+      "latency_sec": 1.27,
+      "last_checked": "2026-12-07 22:12:14",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -67,8 +67,8 @@
       "label": "GIS Map Data (getmapdata)",
       "endpoint": "/be/retaapp/getmapdata",
       "ok": true,
-      "latency_sec": 8.0,
-      "last_checked": "2026-12-07 22:05:54",
+      "latency_sec": 10.59,
+      "last_checked": "2026-12-07 22:12:14",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -76,6 +76,22 @@
     }
   },
   "latency_series": [
+    {
+      "t": "20:54:01",
+      "ok": true,
+      "total": 16.16,
+      "boot": 8.68,
+      "auth": 2.15,
+      "config": 3.8
+    },
+    {
+      "t": "20:54:50",
+      "ok": true,
+      "total": 18.17,
+      "boot": 8.97,
+      "auth": 1.84,
+      "config": 4.02
+    },
     {
       "t": "20:55:11",
       "ok": true,
@@ -773,168 +789,152 @@
       "config": 2.87
     },
     {
-      "t": "22:01:34",
+      "t": "22:12:14",
       "ok": true,
-      "total": 17.96,
-      "boot": 10.26,
-      "auth": 1.94,
-      "config": 4.17
-    },
-    {
-      "t": "22:03:15",
-      "ok": true,
-      "total": 17.28,
-      "boot": 10.28,
-      "auth": 1.8,
-      "config": 3.67
-    },
-    {
-      "t": "22:03:36",
-      "ok": true,
-      "total": 17.56,
-      "boot": 9.85,
-      "auth": 1.99,
-      "config": 4.22
+      "total": 21.98,
+      "boot": 12.04,
+      "auth": 2.07,
+      "config": 4.52
     }
   ],
   "incidents": [
     {
       "started_at": "2026-12-07 07:33:26",
-      "ended_at": "2026-12-07 22:01:34",
-      "duration_str": "10m 11s",
+      "ended_at": "2026-12-07 22:12:14",
+      "duration_str": "20m 51s",
       "layer": "🧩 Partial: GIS Map Data (getmapdata)",
       "acked_by": "TaxOps Engineer"
     },
     {
       "started_at": "2026-12-07 08:10:22",
-      "ended_at": "2026-12-07 22:01:34",
-      "duration_str": "10m 11s",
+      "ended_at": "2026-12-07 22:12:14",
+      "duration_str": "20m 51s",
       "layer": "🧩 Partial: GIS Map Data (getmapdata)",
       "acked_by": "TaxOps Engineer"
     },
     {
       "started_at": "2026-12-07 08:22:36",
-      "ended_at": "2026-12-07 22:01:34",
-      "duration_str": "10m 11s",
+      "ended_at": "2026-12-07 22:12:14",
+      "duration_str": "20m 51s",
       "layer": "🧩 Partial: GIS Map Data (getmapdata)",
       "acked_by": "TaxOps Engineer"
     },
     {
       "started_at": "2026-12-07 08:30:16",
-      "ended_at": "2026-12-07 22:01:34",
-      "duration_str": "10m 11s",
+      "ended_at": "2026-12-07 22:12:14",
+      "duration_str": "20m 51s",
       "layer": "🧩 Partial: GIS Map Data (getmapdata)",
       "acked_by": "TaxOps Engineer"
     },
     {
       "started_at": "2026-12-07 08:42:53",
-      "ended_at": "2026-12-07 22:01:34",
-      "duration_str": "10m 11s",
+      "ended_at": "2026-12-07 22:12:14",
+      "duration_str": "20m 51s",
       "layer": "🧩 Partial: GIS Map Data (getmapdata)",
       "acked_by": "TaxOps Engineer"
     },
     {
       "started_at": "2026-12-07 08:55:50",
-      "ended_at": "2026-12-07 22:01:34",
-      "duration_str": "10m 11s",
+      "ended_at": "2026-12-07 22:12:14",
+      "duration_str": "20m 51s",
       "layer": "🧩 Partial: GIS Map Data (getmapdata)",
       "acked_by": "TaxOps Engineer"
     },
     {
       "started_at": "2026-12-07 09:03:49",
-      "ended_at": "2026-12-07 22:01:34",
-      "duration_str": "10m 11s",
+      "ended_at": "2026-12-07 22:12:14",
+      "duration_str": "20m 51s",
       "layer": "🧩 Partial: GIS Map Data (getmapdata)",
       "acked_by": "TaxOps Engineer"
     },
     {
       "started_at": "2026-12-07 09:24:56",
-      "ended_at": "2026-12-07 22:01:34",
-      "duration_str": "10m 11s",
+      "ended_at": "2026-12-07 22:12:14",
+      "duration_str": "20m 51s",
       "layer": "🧩 Partial: GIS Map Data (getmapdata)",
       "acked_by": "TaxOps Engineer"
     },
     {
       "started_at": "2026-12-07 09:53:55",
-      "ended_at": "2026-12-07 22:01:34",
-      "duration_str": "10m 11s",
+      "ended_at": "2026-12-07 22:12:14",
+      "duration_str": "20m 51s",
       "layer": "🧩 Partial: GIS Map Data (getmapdata)",
       "acked_by": "TaxOps Engineer"
     },
     {
       "started_at": "2026-12-07 11:59:32",
-      "ended_at": "2026-12-07 22:01:34",
-      "duration_str": "10m 11s",
+      "ended_at": "2026-12-07 22:12:14",
+      "duration_str": "20m 51s",
       "layer": "🧩 Partial: GIS Map Data (getmapdata)",
       "acked_by": "TaxOps Engineer"
     },
     {
       "started_at": "2026-12-07 12:40:39",
-      "ended_at": "2026-12-07 22:01:34",
-      "duration_str": "10m 11s",
+      "ended_at": "2026-12-07 22:12:14",
+      "duration_str": "20m 51s",
       "layer": "🧩 Partial: GIS Map Data (getmapdata)",
       "acked_by": ""
     },
     {
       "started_at": "2026-12-07 12:49:43",
-      "ended_at": "2026-12-07 22:01:34",
-      "duration_str": "10m 11s",
+      "ended_at": "2026-12-07 22:12:14",
+      "duration_str": "20m 51s",
       "layer": "🧩 Partial: GIS Map Data (getmapdata)",
       "acked_by": ""
     },
     {
       "started_at": "2026-12-07 12:58:37",
-      "ended_at": "2026-12-07 22:01:34",
-      "duration_str": "10m 11s",
+      "ended_at": "2026-12-07 22:12:14",
+      "duration_str": "20m 51s",
       "layer": "🧩 Partial: GIS Map Data (getmapdata)",
       "acked_by": ""
     },
     {
       "started_at": "2026-12-07 13:14:30",
-      "ended_at": "2026-12-07 22:01:34",
-      "duration_str": "10m 11s",
+      "ended_at": "2026-12-07 22:12:14",
+      "duration_str": "20m 51s",
       "layer": "🧩 Partial: GIS Map Data (getmapdata)",
       "acked_by": ""
     },
     {
       "started_at": "2026-12-07 13:34:52",
-      "ended_at": "2026-12-07 22:01:34",
-      "duration_str": "10m 11s",
+      "ended_at": "2026-12-07 22:12:14",
+      "duration_str": "20m 51s",
       "layer": "🧩 Partial: GIS Map Data (getmapdata)",
       "acked_by": ""
     },
     {
       "started_at": "2026-12-07 15:49:31",
-      "ended_at": "2026-12-07 22:01:34",
-      "duration_str": "10m 11s",
+      "ended_at": "2026-12-07 22:12:14",
+      "duration_str": "20m 51s",
       "layer": "🧩 Partial: GIS Map Data (getmapdata)",
       "acked_by": ""
     },
     {
       "started_at": "2026-12-07 15:58:19",
-      "ended_at": "2026-12-07 22:01:34",
-      "duration_str": "10m 11s",
+      "ended_at": "2026-12-07 22:12:14",
+      "duration_str": "20m 51s",
       "layer": "🧩 Partial: GIS Map Data (getmapdata)",
       "acked_by": ""
     },
     {
       "started_at": "2026-12-07 21:19:58",
-      "ended_at": "2026-12-07 22:01:34",
-      "duration_str": "10m 11s",
+      "ended_at": "2026-12-07 22:12:14",
+      "duration_str": "20m 51s",
       "layer": "🧩 Partial: GIS Map Data (getmapdata)",
       "acked_by": ""
     },
     {
       "started_at": "2026-12-07 21:39:08",
-      "ended_at": "2026-12-07 22:01:34",
-      "duration_str": "10m 11s",
+      "ended_at": "2026-12-07 22:12:14",
+      "duration_str": "20m 51s",
       "layer": "🧩 Partial: GIS Map Data (getmapdata)",
       "acked_by": ""
     },
     {
       "started_at": "2026-12-07 21:51:23",
-      "ended_at": "2026-12-07 22:01:34",
-      "duration_str": "10m 11s",
+      "ended_at": "2026-12-07 22:12:14",
+      "duration_str": "20m 51s",
       "layer": "🧩 Partial: GIS Map Data (getmapdata)",
       "acked_by": ""
     }
