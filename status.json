@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-07 05:09:57",
+  "updated_at": "2026-12-07 05:14:24",
   "last_ok": true,
   "incident_acked": false,
   "incident_acked_by": "",
@@ -17,13 +17,13 @@
   ],
   "custom_urls_rev": 1.0,
   "uptime_pct": 99.94,
-  "total_checks": 1661,
+  "total_checks": 1666,
   "outages": 1,
-  "last_duration_sec": 16.27,
-  "last_boot_sec": 8.17,
-  "last_auth_sec": 1.48,
-  "last_config_sec": 3.43,
-  "avg_duration_sec": 24.51,
+  "last_duration_sec": 15.02,
+  "last_boot_sec": 8.54,
+  "last_auth_sec": 1.6,
+  "last_config_sec": 3.47,
+  "avg_duration_sec": 24.52,
   "max_duration_sec": 75.12,
   "ssl_days_left": 165,
   "ssl_expires_at": "2027-05-20",
@@ -34,8 +34,8 @@
       "label": "Tax Declarations (getuserdeclarations)",
       "endpoint": "/be/retaapp/getuserdeclarations",
       "ok": true,
-      "latency_sec": 0.74,
-      "last_checked": "2026-12-07 05:09:07",
+      "latency_sec": 0.72,
+      "last_checked": "2026-12-07 05:13:53",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -45,8 +45,8 @@
       "label": "Debt Units Claims (getmydebtunitsclaims)",
       "endpoint": "/be/retaapp/getmydebtunitsclaims",
       "ok": true,
-      "latency_sec": 2.0,
-      "last_checked": "2026-12-07 05:09:07",
+      "latency_sec": 1.98,
+      "last_checked": "2026-12-07 05:13:53",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -56,8 +56,8 @@
       "label": "User Claims & Payments (getclaimsuser)",
       "endpoint": "/be/retaapp/getclaimsuser",
       "ok": true,
-      "latency_sec": 0.93,
-      "last_checked": "2026-12-07 05:09:07",
+      "latency_sec": 0.91,
+      "last_checked": "2026-12-07 05:13:53",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -66,56 +66,16 @@
     "mapdata": {
       "label": "GIS Map Data (getmapdata)",
       "endpoint": "/be/retaapp/getmapdata",
-      "ok": true,
-      "latency_sec": 0.28,
-      "last_checked": "2026-12-07 05:09:07",
-      "error": "",
+      "ok": false,
+      "latency_sec": 5.77,
+      "last_checked": "2026-12-07 05:13:53",
+      "error": "GIS/ESB responseCode=200 (Missing valid emcMapOutput.featureData)",
       "acked": false,
       "acked_by": "",
-      "consecutive_failures": 0
+      "consecutive_failures": 1
     }
   },
   "latency_series": [
-    {
-      "t": "04:12:20",
-      "ok": true,
-      "total": 13.54,
-      "boot": 7.6,
-      "auth": 1.41,
-      "config": 3.16
-    },
-    {
-      "t": "04:12:48",
-      "ok": true,
-      "total": 15.38,
-      "boot": 7.6,
-      "auth": 1.41,
-      "config": 3.21
-    },
-    {
-      "t": "04:13:16",
-      "ok": true,
-      "total": 13.95,
-      "boot": 7.58,
-      "auth": 1.46,
-      "config": 3.49
-    },
-    {
-      "t": "04:13:46",
-      "ok": true,
-      "total": 13.49,
-      "boot": 7.57,
-      "auth": 1.51,
-      "config": 2.98
-    },
-    {
-      "t": "04:14:17",
-      "ok": true,
-      "total": 14.4,
-      "boot": 7.97,
-      "auth": 1.46,
-      "config": 3.56
-    },
     {
       "t": "04:14:48",
       "ok": true,
@@ -795,16 +755,49 @@
       "boot": 8.17,
       "auth": 1.48,
       "config": 3.43
+    },
+    {
+      "t": "05:11:02",
+      "ok": true,
+      "total": 51.16,
+      "boot": 44.36,
+      "auth": 1.67,
+      "config": 3.69
+    },
+    {
+      "t": "05:11:20",
+      "ok": true,
+      "total": 14.51,
+      "boot": 8.12,
+      "auth": 1.59,
+      "config": 3.4
+    },
+    {
+      "t": "05:11:51",
+      "ok": true,
+      "total": 15.75,
+      "boot": 8.9,
+      "auth": 1.61,
+      "config": 3.86
+    },
+    {
+      "t": "05:12:56",
+      "ok": true,
+      "total": 50.92,
+      "boot": 44.35,
+      "auth": 1.58,
+      "config": 3.54
+    },
+    {
+      "t": "05:13:53",
+      "ok": true,
+      "total": 15.02,
+      "boot": 8.54,
+      "auth": 1.6,
+      "config": 3.47
     }
   ],
   "incidents": [
-    {
-      "started_at": "2026-11-29 15:41:56",
-      "ended_at": null,
-      "duration_str": "Ongoing 🔴",
-      "layer": "🧩 Partial: User Claims & Payments (getclaimsuser)",
-      "acked_by": ""
-    },
     {
       "started_at": "2026-11-29 15:47:23",
       "ended_at": null,
@@ -933,6 +926,13 @@
     },
     {
       "started_at": "2026-12-07 04:56:38",
+      "ended_at": null,
+      "duration_str": "Ongoing 🔴",
+      "layer": "🧩 Partial: GIS Map Data (getmapdata)",
+      "acked_by": ""
+    },
+    {
+      "started_at": "2026-12-07 05:13:53",
       "ended_at": null,
       "duration_str": "Ongoing 🔴",
       "layer": "🧩 Partial: GIS Map Data (getmapdata)",
