@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-07 07:32:24",
+  "updated_at": "2026-12-07 07:33:59",
   "last_ok": true,
   "incident_acked": false,
   "incident_acked_by": "",
@@ -17,13 +17,13 @@
   ],
   "custom_urls_rev": 1.0,
   "uptime_pct": 99.95,
-  "total_checks": 1851,
+  "total_checks": 1852,
   "outages": 1,
-  "last_duration_sec": 15.71,
-  "last_boot_sec": 8.43,
-  "last_auth_sec": 1.84,
-  "last_config_sec": 3.89,
-  "avg_duration_sec": 24.16,
+  "last_duration_sec": 16.64,
+  "last_boot_sec": 7.98,
+  "last_auth_sec": 1.63,
+  "last_config_sec": 3.68,
+  "avg_duration_sec": 24.15,
   "max_duration_sec": 75.12,
   "ssl_days_left": 165,
   "ssl_expires_at": "2027-05-20",
@@ -35,7 +35,7 @@
       "endpoint": "/be/retaapp/getuserdeclarations",
       "ok": true,
       "latency_sec": 0.85,
-      "last_checked": "2026-12-07 07:27:46",
+      "last_checked": "2026-12-07 07:33:26",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -45,8 +45,8 @@
       "label": "Debt Units Claims (getmydebtunitsclaims)",
       "endpoint": "/be/retaapp/getmydebtunitsclaims",
       "ok": true,
-      "latency_sec": 1.92,
-      "last_checked": "2026-12-07 07:27:46",
+      "latency_sec": 2.02,
+      "last_checked": "2026-12-07 07:33:26",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -56,8 +56,8 @@
       "label": "User Claims & Payments (getclaimsuser)",
       "endpoint": "/be/retaapp/getclaimsuser",
       "ok": true,
-      "latency_sec": 1.08,
-      "last_checked": "2026-12-07 07:27:46",
+      "latency_sec": 1.05,
+      "last_checked": "2026-12-07 07:33:26",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -66,24 +66,16 @@
     "mapdata": {
       "label": "GIS Map Data (getmapdata)",
       "endpoint": "/be/retaapp/getmapdata",
-      "ok": true,
-      "latency_sec": 0.29,
-      "last_checked": "2026-12-07 07:27:46",
-      "error": "",
+      "ok": false,
+      "latency_sec": 5.4,
+      "last_checked": "2026-12-07 07:33:26",
+      "error": "GIS/ESB responseCode=200 (Missing valid emcMapOutput.featureData)",
       "acked": false,
       "acked_by": "",
-      "consecutive_failures": 0
+      "consecutive_failures": 1
     }
   },
   "latency_series": [
-    {
-      "t": "06:32:38",
-      "ok": true,
-      "total": 17.27,
-      "boot": 8.0,
-      "auth": 1.85,
-      "config": 4.1
-    },
     {
       "t": "06:33:26",
       "ok": true,
@@ -795,16 +787,17 @@
       "boot": 8.43,
       "auth": 1.84,
       "config": 3.89
+    },
+    {
+      "t": "07:33:26",
+      "ok": true,
+      "total": 16.64,
+      "boot": 7.98,
+      "auth": 1.63,
+      "config": 3.68
     }
   ],
   "incidents": [
-    {
-      "started_at": "2026-11-29 16:51:57",
-      "ended_at": null,
-      "duration_str": "Ongoing 🔴",
-      "layer": "🧩 Partial: User Claims & Payments (getclaimsuser)",
-      "acked_by": ""
-    },
     {
       "started_at": "2026-12-02 23:08:55",
       "ended_at": "2026-12-02 23:10:04",
@@ -933,6 +926,13 @@
     },
     {
       "started_at": "2026-12-07 05:45:26",
+      "ended_at": null,
+      "duration_str": "Ongoing 🔴",
+      "layer": "🧩 Partial: GIS Map Data (getmapdata)",
+      "acked_by": ""
+    },
+    {
+      "started_at": "2026-12-07 07:33:26",
       "ended_at": null,
       "duration_str": "Ongoing 🔴",
       "layer": "🧩 Partial: GIS Map Data (getmapdata)",
