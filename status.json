@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-07 08:52:21",
+  "updated_at": "2026-12-07 08:56:10",
   "last_ok": true,
   "incident_acked": false,
   "incident_acked_by": "",
@@ -17,13 +17,13 @@
   ],
   "custom_urls_rev": 1.0,
   "uptime_pct": 99.95,
-  "total_checks": 1961,
+  "total_checks": 1966,
   "outages": 1,
-  "last_duration_sec": 15.85,
-  "last_boot_sec": 8.22,
-  "last_auth_sec": 1.5,
-  "last_config_sec": 3.03,
-  "avg_duration_sec": 23.96,
+  "last_duration_sec": 16.59,
+  "last_boot_sec": 10.7,
+  "last_auth_sec": 1.33,
+  "last_config_sec": 3.17,
+  "avg_duration_sec": 23.95,
   "max_duration_sec": 75.12,
   "ssl_days_left": 165,
   "ssl_expires_at": "2027-05-20",
@@ -34,8 +34,8 @@
       "label": "Tax Declarations (getuserdeclarations)",
       "endpoint": "/be/retaapp/getuserdeclarations",
       "ok": true,
-      "latency_sec": 0.75,
-      "last_checked": "2026-12-07 08:51:32",
+      "latency_sec": 0.67,
+      "last_checked": "2026-12-07 08:55:50",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -45,8 +45,8 @@
       "label": "Debt Units Claims (getmydebtunitsclaims)",
       "endpoint": "/be/retaapp/getmydebtunitsclaims",
       "ok": true,
-      "latency_sec": 1.93,
-      "last_checked": "2026-12-07 08:51:32",
+      "latency_sec": 1.74,
+      "last_checked": "2026-12-07 08:55:50",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -56,8 +56,8 @@
       "label": "User Claims & Payments (getclaimsuser)",
       "endpoint": "/be/retaapp/getclaimsuser",
       "ok": true,
-      "latency_sec": 0.92,
-      "last_checked": "2026-12-07 08:51:32",
+      "latency_sec": 0.81,
+      "last_checked": "2026-12-07 08:55:50",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -66,56 +66,16 @@
     "mapdata": {
       "label": "GIS Map Data (getmapdata)",
       "endpoint": "/be/retaapp/getmapdata",
-      "ok": true,
-      "latency_sec": 0.23,
-      "last_checked": "2026-12-07 08:51:32",
-      "error": "",
+      "ok": false,
+      "latency_sec": 5.99,
+      "last_checked": "2026-12-07 08:55:50",
+      "error": "GIS/ESB responseCode=200 (Missing valid emcMapOutput.featureData)",
       "acked": false,
       "acked_by": "",
-      "consecutive_failures": 0
+      "consecutive_failures": 1
     }
   },
   "latency_series": [
-    {
-      "t": "07:52:10",
-      "ok": true,
-      "total": 15.22,
-      "boot": 8.42,
-      "auth": 1.71,
-      "config": 3.58
-    },
-    {
-      "t": "07:52:41",
-      "ok": true,
-      "total": 15.9,
-      "boot": 8.67,
-      "auth": 1.69,
-      "config": 4.02
-    },
-    {
-      "t": "07:54:25",
-      "ok": true,
-      "total": 16.42,
-      "boot": 7.99,
-      "auth": 1.62,
-      "config": 3.49
-    },
-    {
-      "t": "07:54:45",
-      "ok": true,
-      "total": 15.27,
-      "boot": 8.4,
-      "auth": 1.58,
-      "config": 3.74
-    },
-    {
-      "t": "07:55:42",
-      "ok": true,
-      "total": 14.88,
-      "boot": 8.38,
-      "auth": 1.68,
-      "config": 3.34
-    },
     {
       "t": "07:56:00",
       "ok": true,
@@ -795,16 +755,49 @@
       "boot": 8.22,
       "auth": 1.5,
       "config": 3.03
+    },
+    {
+      "t": "08:53:09",
+      "ok": true,
+      "total": 33.94,
+      "boot": 28.07,
+      "auth": 1.39,
+      "config": 3.11
+    },
+    {
+      "t": "08:53:26",
+      "ok": true,
+      "total": 13.52,
+      "boot": 7.68,
+      "auth": 1.44,
+      "config": 3.06
+    },
+    {
+      "t": "08:53:58",
+      "ok": true,
+      "total": 15.62,
+      "boot": 7.94,
+      "auth": 1.39,
+      "config": 3.17
+    },
+    {
+      "t": "08:54:27",
+      "ok": true,
+      "total": 14.25,
+      "boot": 8.46,
+      "auth": 1.38,
+      "config": 3.11
+    },
+    {
+      "t": "08:55:50",
+      "ok": true,
+      "total": 16.59,
+      "boot": 10.7,
+      "auth": 1.33,
+      "config": 3.17
     }
   ],
   "incidents": [
-    {
-      "started_at": "2026-12-04 06:36:20",
-      "ended_at": null,
-      "duration_str": "Ongoing 🔴",
-      "layer": "🧩 Partial: Debt Units Claims (getmydebtunitsclaims)",
-      "acked_by": "Mohamed Raafat (@Neqvix)"
-    },
     {
       "started_at": "2026-12-06 22:42:42",
       "ended_at": "2026-12-06 22:43:28",
@@ -933,6 +926,13 @@
     },
     {
       "started_at": "2026-12-07 08:42:53",
+      "ended_at": null,
+      "duration_str": "Ongoing 🔴",
+      "layer": "🧩 Partial: GIS Map Data (getmapdata)",
+      "acked_by": ""
+    },
+    {
+      "started_at": "2026-12-07 08:55:50",
       "ended_at": null,
       "duration_str": "Ongoing 🔴",
       "layer": "🧩 Partial: GIS Map Data (getmapdata)",
