@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-07 12:49:52",
+  "updated_at": "2026-12-07 12:53:26",
   "last_ok": true,
   "incident_acked": false,
   "incident_acked_by": "",
@@ -17,13 +17,13 @@
   ],
   "custom_urls_rev": 1.0,
   "uptime_pct": 100.0,
-  "total_checks": 307,
+  "total_checks": 312,
   "outages": 0,
-  "last_duration_sec": 22.06,
-  "last_boot_sec": 13.68,
-  "last_auth_sec": 3.52,
-  "last_config_sec": 3.47,
-  "avg_duration_sec": 25.31,
+  "last_duration_sec": 14.84,
+  "last_boot_sec": 9.04,
+  "last_auth_sec": 1.52,
+  "last_config_sec": 2.98,
+  "avg_duration_sec": 25.38,
   "max_duration_sec": 73.66,
   "ssl_days_left": 165,
   "ssl_expires_at": "2027-05-20",
@@ -34,8 +34,8 @@
       "label": "Tax Declarations (getuserdeclarations)",
       "endpoint": "/be/retaapp/getuserdeclarations",
       "ok": true,
-      "latency_sec": 0.75,
-      "last_checked": "2026-12-07 12:49:43",
+      "latency_sec": 0.71,
+      "last_checked": "2026-12-07 12:53:25",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -45,8 +45,8 @@
       "label": "Debt Units Claims (getmydebtunitsclaims)",
       "endpoint": "/be/retaapp/getmydebtunitsclaims",
       "ok": true,
-      "latency_sec": 2.06,
-      "last_checked": "2026-12-07 12:49:43",
+      "latency_sec": 1.92,
+      "last_checked": "2026-12-07 12:53:25",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -56,8 +56,8 @@
       "label": "User Claims & Payments (getclaimsuser)",
       "endpoint": "/be/retaapp/getclaimsuser",
       "ok": true,
-      "latency_sec": 1.0,
-      "last_checked": "2026-12-07 12:49:43",
+      "latency_sec": 1.01,
+      "last_checked": "2026-12-07 12:53:25",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -66,56 +66,16 @@
     "mapdata": {
       "label": "GIS Map Data (getmapdata)",
       "endpoint": "/be/retaapp/getmapdata",
-      "ok": false,
-      "latency_sec": 5.89,
-      "last_checked": "2026-12-07 12:49:43",
-      "error": "GIS/ESB responseCode=200 (Missing valid emcMapOutput.featureData)",
+      "ok": true,
+      "latency_sec": 0.27,
+      "last_checked": "2026-12-07 12:53:25",
+      "error": "",
       "acked": false,
       "acked_by": "",
-      "consecutive_failures": 1
+      "consecutive_failures": 0
     }
   },
   "latency_series": [
-    {
-      "t": "11:41:11",
-      "ok": true,
-      "total": 55.73,
-      "boot": 44.5,
-      "auth": 4.15,
-      "config": 3.65
-    },
-    {
-      "t": "11:41:32",
-      "ok": true,
-      "total": 16.64,
-      "boot": 8.02,
-      "auth": 1.77,
-      "config": 3.55
-    },
-    {
-      "t": "11:42:38",
-      "ok": true,
-      "total": 19.89,
-      "boot": 10.82,
-      "auth": 1.88,
-      "config": 3.83
-    },
-    {
-      "t": "11:42:57",
-      "ok": true,
-      "total": 15.63,
-      "boot": 8.42,
-      "auth": 1.8,
-      "config": 3.9
-    },
-    {
-      "t": "11:43:27",
-      "ok": true,
-      "total": 15.64,
-      "boot": 8.43,
-      "auth": 1.87,
-      "config": 3.84
-    },
     {
       "t": "11:45:11",
       "ok": true,
@@ -795,6 +755,46 @@
       "boot": 13.68,
       "auth": 3.52,
       "config": 3.47
+    },
+    {
+      "t": "12:50:48",
+      "ok": true,
+      "total": 50.97,
+      "boot": 45.09,
+      "auth": 1.4,
+      "config": 3.13
+    },
+    {
+      "t": "12:51:09",
+      "ok": true,
+      "total": 17.54,
+      "boot": 9.99,
+      "auth": 1.46,
+      "config": 3.04
+    },
+    {
+      "t": "12:52:12",
+      "ok": true,
+      "total": 50.57,
+      "boot": 44.7,
+      "auth": 1.63,
+      "config": 3.05
+    },
+    {
+      "t": "12:52:31",
+      "ok": true,
+      "total": 15.53,
+      "boot": 9.3,
+      "auth": 1.7,
+      "config": 3.18
+    },
+    {
+      "t": "12:53:25",
+      "ok": true,
+      "total": 14.84,
+      "boot": 9.04,
+      "auth": 1.52,
+      "config": 2.98
     }
   ],
   "incidents": [
