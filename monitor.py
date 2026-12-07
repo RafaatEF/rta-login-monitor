@@ -250,6 +250,22 @@ def _build_reta_api_payload_and_mode(
     return "{}", "reta_std"
 
 
+def _unwrap_json_value(val: Any, max_depth: int = 6) -> Any:
+    """Unwrap JSON-encoded strings (matching RETA Flutter's A.a8m helper, e.g. featureData='[...]')."""
+    cur = val
+    for _ in range(max_depth):
+        if not isinstance(cur, str):
+            break
+        s = cur.strip()
+        if not ((s.startswith("{") and s.endswith("}")) or (s.startswith("[") and s.endswith("]"))):
+            break
+        try:
+            cur = json.loads(s)
+        except Exception:
+            break
+    return cur
+
+
 def _extract_sibling_err_msg(d: dict[str, Any], root: Optional[dict[str, Any]] = None) -> str:
     msg_keys = (
         "status_message_en",
@@ -286,6 +302,7 @@ def detect_json_payload_error(payload: Any, _root: Optional[dict[str, Any]] = No
     any inner application error code (e.g. status_code='9999', errorCode='9999', General error,
     isError=true, success=false) is caught and reported.
     """
+    payload = _unwrap_json_value(payload)
     if _depth > 5 or not isinstance(payload, dict):
         return None
     root = _root if _root is not None else payload
@@ -328,12 +345,13 @@ def detect_json_payload_error(payload: Any, _root: Optional[dict[str, Any]] = No
                 return f"{k}: {v_str[:140]}"
 
     # 2. Recurse into envelope/metadata sub-objects (Message, Header, Data, emcMapOutput, status, error, etc.)
-    skip_bulk_arrays = {"featuredata", "coordinates", "geometry", "items", "rows", "declarations", "claims", "units"}
+    skip_bulk_arrays = {"featuredata", "coordinates", "geometry", "items", "rows", "declarations", "claims", "units", "zoomextent"}
     for k, v in payload.items():
         if str(k).strip().lower() in skip_bulk_arrays:
             continue
-        if isinstance(v, dict):
-            nested_err = detect_json_payload_error(v, _root=root, _depth=_depth + 1)
+        unwrapped_v = _unwrap_json_value(v) if isinstance(v, str) else v
+        if isinstance(unwrapped_v, dict):
+            nested_err = detect_json_payload_error(unwrapped_v, _root=root, _depth=_depth + 1)
             if nested_err:
                 return nested_err
     return None
@@ -804,6 +822,8 @@ def _run_check_with_browser(
             if check_core_services:
                 def _probe_service(svc_key: str, click_steps: Any, wait_limit: float = 18.0) -> dict[str, Any]:
                     for attempt in range(2):
+                        if "/login" in page.url:
+                            return {"ok": True, "preempted": True, "latency_sec": 0.0, "error": "", "screenshot_path": None}
                         if attempt == 1:
                             page.mouse.click(*SIDEBAR_HOME_COORDS)
                             page.wait_for_timeout(1200)
@@ -818,7 +838,7 @@ def _run_check_with_browser(
                         click_steps()
                         dl = t_s + wait_limit
                         while time.monotonic() < dl:
-                            if core_api_events[svc_key]["received"]:
+                            if core_api_events[svc_key]["received"] or "/login" in page.url:
                                 break
                             page.wait_for_timeout(250)
 
@@ -827,8 +847,10 @@ def _run_check_with_browser(
                         if ev["received"] and ev["http_status"] == 200 and ev["status_code"] == "0":
                             return {"ok": True, "latency_sec": lat, "error": "", "screenshot_path": None}
 
-                        # Guard: status_code=90 means a human logged into the same account manually and preempted the token
-                        if ev["received"] and (ev["status_code"] == "90" or "انتهت صلاحية الجلسة" in (ev["msg"] or "")):
+                        # Guard: status_code=90 (or redirect back to /login) means a human logged into the account manually
+                        if "/login" in page.url or (
+                            ev["received"] and (ev["status_code"] == "90" or "انتهت صلاحية الجلسة" in (ev["msg"] or ""))
+                        ):
                             return {"ok": True, "preempted": True, "latency_sec": lat, "error": "", "screenshot_path": None}
 
                         if attempt == 0:
@@ -874,6 +896,9 @@ def _run_check_with_browser(
 
             urls_to_probe = custom_urls if custom_urls is not None else (DEFAULT_DYNAMIC_URLS if check_core_services else [])
             if urls_to_probe:
+                # Allow any trailing Flutter XHR from the previous UI tab click to settle so rotating x-csrf-token is stable
+                if check_core_services:
+                    page.wait_for_timeout(450)
                 tok_str = str(body.get("token") or "")
                 corr_str = str(body.get("correlation_id") or "")
 
@@ -887,19 +912,30 @@ def _run_check_with_browser(
                         t_a0 = time.monotonic()
                         try:
                             ev_js = page.evaluate(
-                                """async ({endpointUrl, bodyStr, sigHex, tok, corr, fallbackCsrf}) => {
+                                """async ({endpointUrl, bodyStr, sigHex, tok, corr, latestCsrf}) => {
                                     const ctrl = new AbortController();
                                     const timer = setTimeout(() => ctrl.abort(), 20000);
                                     try {
-                                        const csrf = window.sessionStorage.getItem('reta.transport.csrf.v1') || fallbackCsrf || '';
+                                        let useTok = tok;
+                                        let useCorr = corr;
+                                        try {
+                                            const rawSess = window.sessionStorage.getItem('reta.auth.session.v1');
+                                            if (rawSess) {
+                                                const parsedSess = JSON.parse(rawSess);
+                                                const sObj = parsedSess.session || parsedSess;
+                                                if (!useTok && sObj.token) useTok = sObj.token;
+                                                if (!useCorr && sObj.correlation_id) useCorr = sObj.correlation_id;
+                                            }
+                                        } catch (e) {}
+                                        const csrf = latestCsrf || window.sessionStorage.getItem('reta.transport.csrf.v1') || '';
                                         const resp = await fetch(endpointUrl, {
                                             method: 'POST',
                                             headers: {
                                                 'Content-Type': 'application/json',
                                                 'Accept': 'application/json',
-                                                'correlation_id': corr,
-                                                'authorizationbw': 'Bearer ' + tok,
-                                                'Authorization': 'Bearer ' + tok,
+                                                'correlation_id': useCorr,
+                                                'authorizationbw': 'Bearer ' + useTok,
+                                                'Authorization': 'Bearer ' + useTok,
                                                 'x-csrf-token': csrf,
                                                 'signature': sigHex,
                                             },
@@ -926,7 +962,7 @@ def _run_check_with_browser(
                                     "sigHex": sig_hex,
                                     "tok": tok_str,
                                     "corr": corr_str,
-                                    "fallbackCsrf": conf_state.get("latest_csrf") or "",
+                                    "latestCsrf": conf_state.get("latest_csrf") or "",
                                 },
                             )
                         except Exception as eval_exc:
@@ -940,7 +976,7 @@ def _run_check_with_browser(
                             last_err_api = f"Request failed ({ev_js.get('error', 'timeout')[:120]})"
                         else:
                             h_st = int(ev_js.get("httpStatus") or 0)
-                            j_obj = ev_js.get("json")
+                            j_obj = _unwrap_json_value(ev_js.get("json"))
                             if isinstance(j_obj, dict):
                                 st_c = str(j_obj.get("status_code") or "")
                                 st_m = str(
@@ -949,6 +985,11 @@ def _run_check_with_browser(
                                     or j_obj.get("status_message")
                                     or ""
                                 )
+                                # status_code=91 is RETA's rotating CSRF retry signal -> retry immediately with newCsrf
+                                if st_c == "91" and attempt == 0 and ev_js.get("newCsrf"):
+                                    page.wait_for_timeout(250)
+                                    continue
+
                                 if st_c == "90" or "انتهت صلاحية الجلسة" in st_m:
                                     return {"ok": True, "preempted": True, "latency_sec": lat_api, "error": "", "screenshot_path": None}
 
@@ -956,18 +997,22 @@ def _run_check_with_browser(
                                 if deep_err_api:
                                     last_err_api = f"HTTP {h_st} — {deep_err_api}"
                                 elif mode == "emc_map":
-                                    msg_env = j_obj.get("Message") if isinstance(j_obj.get("Message"), dict) else {}
-                                    d_env = msg_env.get("Data") if isinstance(msg_env.get("Data"), dict) else {}
-                                    h_env = msg_env.get("Header") if isinstance(msg_env.get("Header"), dict) else {}
+                                    msg_u = _unwrap_json_value(j_obj.get("Message"))
+                                    msg_env = msg_u if isinstance(msg_u, dict) else {}
+                                    d_u = _unwrap_json_value(msg_env.get("Data"))
+                                    d_env = d_u if isinstance(d_u, dict) else {}
+                                    h_u = _unwrap_json_value(msg_env.get("Header"))
+                                    h_env = h_u if isinstance(h_u, dict) else {}
                                     r_code = str(d_env.get("responseCode") or h_env.get("responseCode") or "")
                                     h_code = str(h_env.get("responseCode") or "200")
-                                    emc_out = d_env.get("emcMapOutput")
+                                    emc_out = _unwrap_json_value(d_env.get("emcMapOutput"))
+                                    feat_data = _unwrap_json_value(emc_out.get("featureData")) if isinstance(emc_out, dict) else None
                                     if (
                                         h_st == 200
                                         and r_code == "200"
                                         and h_code == "200"
                                         and isinstance(emc_out, dict)
-                                        and isinstance(emc_out.get("featureData"), list)
+                                        and isinstance(feat_data, list)
                                     ):
                                         return {"ok": True, "latency_sec": lat_api, "error": "", "screenshot_path": None}
                                     last_err_api = f"GIS/ESB responseCode={r_code or h_st} (Missing valid emcMapOutput.featureData)"
@@ -980,10 +1025,13 @@ def _run_check_with_browser(
                                         return {"ok": True, "latency_sec": lat_api, "error": "", "screenshot_path": None}
                                     last_err_api = f"HTTP {h_st} (missing pk)"
                                 else:
-                                    msg_env = j_obj.get("Message") if isinstance(j_obj.get("Message"), dict) else None
+                                    msg_u = _unwrap_json_value(j_obj.get("Message"))
+                                    msg_env = msg_u if isinstance(msg_u, dict) else None
                                     if h_st == 200 and msg_env is not None:
-                                        d_env = msg_env.get("Data") if isinstance(msg_env.get("Data"), dict) else {}
-                                        h_env = msg_env.get("Header") if isinstance(msg_env.get("Header"), dict) else {}
+                                        d_u = _unwrap_json_value(msg_env.get("Data"))
+                                        d_env = d_u if isinstance(d_u, dict) else {}
+                                        h_u = _unwrap_json_value(msg_env.get("Header"))
+                                        h_env = h_u if isinstance(h_u, dict) else {}
                                         r_code = str(d_env.get("responseCode") or h_env.get("responseCode") or "")
                                         h_code = str(h_env.get("responseCode") or "200")
                                         if r_code == "200" and h_code == "200":
@@ -3461,20 +3509,24 @@ def process_core_service_results(
         st["last_checked"] = now_str
 
         if is_ok:
-            if not res.get("preempted"):
-                logger.info("  🧩 الخدمة الفرعية [%s]: 🟢 سليمة (%ss)", meta["label"], st["latency_sec"])
-            else:
+            if res.get("preempted"):
                 logger.info("  🧩 الخدمة الفرعية [%s]: ℹ️ تم تجاهل طرد الجلسة اليدوي (code=90)", meta["label"])
+                if prev_ok is None:
+                    st["ok"] = True
+                # Preserve existing outage/ack state without fake recovery flapping when a human logs in manually
+                continue
+
+            logger.info("  🧩 الخدمة الفرعية [%s]: 🟢 سليمة (%ss)", meta["label"], st["latency_sec"])
             if prev_ok is False:
                 any_transition = True
                 started_ts = st.get("started_ts")
                 down_dur = format_human_duration(time.time() - float(started_ts)) if started_ts else ""
-                # Close matching open incident if any
+                # Close matching open incident(s) by either label or endpoint
                 for inc in reversed(state.get("incidents") or []):
-                    if inc.get("ended_at") is None and meta["endpoint"] in (inc.get("layer") or ""):
+                    inc_layer = str(inc.get("layer") or "")
+                    if inc.get("ended_at") is None and (meta["label"] in inc_layer or meta["endpoint"] in inc_layer):
                         inc["ended_at"] = now_str
                         inc["duration_str"] = down_dur or "Recovered"
-                        break
                 if not is_alerts_muted(state):
                     rec_txt = f"Dear TaxOps Team, RETA {meta['label']} is Back Up (OK)"
                     if down_dur:
