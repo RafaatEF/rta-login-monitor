@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-07 13:31:13",
+  "updated_at": "2026-12-07 13:34:58",
   "last_ok": true,
   "incident_acked": false,
   "incident_acked_by": "",
@@ -17,13 +17,13 @@
   ],
   "custom_urls_rev": 1.0,
   "uptime_pct": 100.0,
-  "total_checks": 370,
+  "total_checks": 375,
   "outages": 0,
-  "last_duration_sec": 15.02,
-  "last_boot_sec": 8.03,
-  "last_auth_sec": 1.7,
-  "last_config_sec": 3.85,
-  "avg_duration_sec": 24.94,
+  "last_duration_sec": 15.81,
+  "last_boot_sec": 9.41,
+  "last_auth_sec": 1.66,
+  "last_config_sec": 3.32,
+  "avg_duration_sec": 24.82,
   "max_duration_sec": 73.66,
   "ssl_days_left": 165,
   "ssl_expires_at": "2027-05-20",
@@ -34,8 +34,8 @@
       "label": "Tax Declarations (getuserdeclarations)",
       "endpoint": "/be/retaapp/getuserdeclarations",
       "ok": true,
-      "latency_sec": 0.81,
-      "last_checked": "2026-12-07 13:30:25",
+      "latency_sec": 0.76,
+      "last_checked": "2026-12-07 13:34:52",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -45,8 +45,8 @@
       "label": "Debt Units Claims (getmydebtunitsclaims)",
       "endpoint": "/be/retaapp/getmydebtunitsclaims",
       "ok": true,
-      "latency_sec": 2.03,
-      "last_checked": "2026-12-07 13:30:25",
+      "latency_sec": 1.97,
+      "last_checked": "2026-12-07 13:34:52",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -56,8 +56,8 @@
       "label": "User Claims & Payments (getclaimsuser)",
       "endpoint": "/be/retaapp/getclaimsuser",
       "ok": true,
-      "latency_sec": 0.95,
-      "last_checked": "2026-12-07 13:30:25",
+      "latency_sec": 0.91,
+      "last_checked": "2026-12-07 13:34:52",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -66,56 +66,16 @@
     "mapdata": {
       "label": "GIS Map Data (getmapdata)",
       "endpoint": "/be/retaapp/getmapdata",
-      "ok": true,
-      "latency_sec": 0.27,
-      "last_checked": "2026-12-07 13:30:25",
-      "error": "",
+      "ok": false,
+      "latency_sec": 8.4,
+      "last_checked": "2026-12-07 13:34:52",
+      "error": "GIS/ESB responseCode=200 (Missing valid emcMapOutput.featureData)",
       "acked": false,
       "acked_by": "",
-      "consecutive_failures": 0
+      "consecutive_failures": 1
     }
   },
   "latency_series": [
-    {
-      "t": "12:30:44",
-      "ok": true,
-      "total": 16.49,
-      "boot": 9.67,
-      "auth": 1.69,
-      "config": 3.82
-    },
-    {
-      "t": "12:31:40",
-      "ok": true,
-      "total": 38.37,
-      "boot": 28.49,
-      "auth": 4.01,
-      "config": 4.51
-    },
-    {
-      "t": "12:31:59",
-      "ok": true,
-      "total": 15.69,
-      "boot": 7.67,
-      "auth": 1.57,
-      "config": 3.32
-    },
-    {
-      "t": "12:32:30",
-      "ok": true,
-      "total": 16.17,
-      "boot": 8.13,
-      "auth": 1.57,
-      "config": 3.32
-    },
-    {
-      "t": "12:33:37",
-      "ok": true,
-      "total": 52.88,
-      "boot": 44.38,
-      "auth": 1.6,
-      "config": 3.72
-    },
     {
       "t": "12:33:57",
       "ok": true,
@@ -795,16 +755,49 @@
       "boot": 8.03,
       "auth": 1.7,
       "config": 3.85
+    },
+    {
+      "t": "13:31:44",
+      "ok": true,
+      "total": 16.02,
+      "boot": 9.05,
+      "auth": 1.64,
+      "config": 3.85
+    },
+    {
+      "t": "13:32:15",
+      "ok": true,
+      "total": 16.99,
+      "boot": 8.65,
+      "auth": 1.52,
+      "config": 3.58
+    },
+    {
+      "t": "13:32:44",
+      "ok": true,
+      "total": 15.53,
+      "boot": 7.98,
+      "auth": 1.63,
+      "config": 4.48
+    },
+    {
+      "t": "13:33:17",
+      "ok": true,
+      "total": 18.21,
+      "boot": 9.05,
+      "auth": 1.76,
+      "config": 4.18
+    },
+    {
+      "t": "13:34:52",
+      "ok": true,
+      "total": 15.81,
+      "boot": 9.41,
+      "auth": 1.66,
+      "config": 3.32
     }
   ],
   "incidents": [
-    {
-      "started_at": "2026-12-07 03:57:49",
-      "ended_at": null,
-      "duration_str": "Ongoing 🔴",
-      "layer": "🧩 Partial: GIS Map Data (getmapdata)",
-      "acked_by": "Mohamed Raafat (@Neqvix)"
-    },
     {
       "started_at": "2026-12-07 04:27:38",
       "ended_at": null,
@@ -933,6 +926,13 @@
     },
     {
       "started_at": "2026-12-07 13:14:30",
+      "ended_at": null,
+      "duration_str": "Ongoing 🔴",
+      "layer": "🧩 Partial: GIS Map Data (getmapdata)",
+      "acked_by": ""
+    },
+    {
+      "started_at": "2026-12-07 13:34:52",
       "ended_at": null,
       "duration_str": "Ongoing 🔴",
       "layer": "🧩 Partial: GIS Map Data (getmapdata)",
