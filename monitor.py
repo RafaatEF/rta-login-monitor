@@ -2211,21 +2211,32 @@ def publish_status_to_gh_pages(state: dict[str, Any], logger: logging.Logger, fo
                 "ok": sv.get("ok"),
                 "latency_sec": sv.get("latency_sec", 0.0),
                 "last_checked": sv.get("last_checked", ""),
-                "error": sv.get("error", ""),
+                "error": "Service Error" if sv.get("ok") is False else "",
                 "acked": bool(sv.get("acked")),
-                "acked_by": sv.get("acked_by", ""),
+                "acked_by": "TaxOps Engineer" if sv.get("acked") or sv.get("acked_by") else "",
                 "consecutive_failures": int(sv.get("consecutive_failures") or 0),
             }
 
+        sanitized_incidents = []
+        for inc in (state.get("incidents") or [])[-20:]:
+            if not isinstance(inc, dict):
+                continue
+            inc_copy = dict(inc)
+            if inc_copy.get("acked_by"):
+                inc_copy["acked_by"] = "TaxOps Engineer"
+            sanitized_incidents.append(inc_copy)
+
         ocr_h = state.get("ocr_health") or {}
+        ocr_ok_val = ocr_h.get("ok")
+        ocr_pub_summary = "Healthy" if ocr_ok_val is True else ("Degraded" if ocr_ok_val is False else "Pending")
         public_payload = {
             "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "last_ok": state.get("last_ok"),
             "incident_acked": bool(state.get("incident_acked")),
-            "incident_acked_by": state.get("incident_acked_by", ""),
+            "incident_acked_by": "TaxOps Engineer" if (state.get("incident_acked") or state.get("incident_acked_by")) else "",
             "mute_until_ts": float(state.get("mute_until_ts") or 0.0),
             "pause_until_ts": float(state.get("pause_until_ts") or 0.0),
-            "paused_by": state.get("paused_by", ""),
+            "paused_by": "TaxOps Engineer" if state.get("paused_by") else "",
             "custom_urls": get_custom_urls(state),
             "custom_urls_rev": max(1.0, float(state.get("custom_urls_rev") or 1.0)),
             "uptime_pct": uptime_pct,
@@ -2239,11 +2250,11 @@ def publish_status_to_gh_pages(state: dict[str, Any], logger: logging.Logger, fo
             "max_duration_sec": float(stats.get("window_max_sec", 0.0)),
             "ssl_days_left": stats.get("ssl_days_left"),
             "ssl_expires_at": stats.get("ssl_expires_at"),
-            "ocr_ok": ocr_h.get("ok"),
-            "ocr_summary": ocr_h.get("summary", "Pending"),
+            "ocr_ok": ocr_ok_val,
+            "ocr_summary": ocr_pub_summary,
             "services": public_svcs,
             "latency_series": (state.get("latency_series") or [])[-90:],
-            "incidents": (state.get("incidents") or [])[-20:],
+            "incidents": sanitized_incidents,
         }
 
         try:
