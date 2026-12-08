@@ -1,6 +1,6 @@
 {
-  "updated_at": "2026-12-08 06:01:28",
-  "last_ok": true,
+  "updated_at": "2026-12-08 06:03:44",
+  "last_ok": false,
   "incident_acked": false,
   "incident_acked_by": "",
   "mute_until_ts": 1796629366.830566,
@@ -16,13 +16,13 @@
     }
   ],
   "custom_urls_rev": 1.0,
-  "uptime_pct": 100.0,
-  "total_checks": 1631,
-  "outages": 0,
-  "last_duration_sec": 16.65,
+  "uptime_pct": 99.94,
+  "total_checks": 1633,
+  "outages": 1,
+  "last_duration_sec": 18.61,
   "last_boot_sec": 9.5,
-  "last_auth_sec": 1.7,
-  "last_config_sec": 4.01,
+  "last_auth_sec": 1.65,
+  "last_config_sec": 4.25,
   "avg_duration_sec": 23.37,
   "max_duration_sec": 73.66,
   "ssl_days_left": 164,
@@ -76,22 +76,6 @@
     }
   },
   "latency_series": [
-    {
-      "t": "05:08:59",
-      "ok": true,
-      "total": 14.64,
-      "boot": 8.17,
-      "auth": 1.56,
-      "config": 3.54
-    },
-    {
-      "t": "05:09:19",
-      "ok": true,
-      "total": 15.92,
-      "boot": 8.23,
-      "auth": 1.49,
-      "config": 3.08
-    },
     {
       "t": "05:09:47",
       "ok": true,
@@ -795,16 +779,25 @@
       "boot": 9.5,
       "auth": 1.7,
       "config": 4.01
+    },
+    {
+      "t": "06:01:51",
+      "ok": true,
+      "total": 18.61,
+      "boot": 9.5,
+      "auth": 1.65,
+      "config": 4.25
+    },
+    {
+      "t": "06:03:13",
+      "ok": false,
+      "total": 34.5,
+      "boot": 0.0,
+      "auth": 0.0,
+      "config": 0.0
     }
   ],
   "incidents": [
-    {
-      "started_at": "2026-12-07 07:33:26",
-      "ended_at": "2026-12-07 22:12:14",
-      "duration_str": "20m 51s",
-      "layer": "🧩 Partial: GIS Map Data (getmapdata)",
-      "acked_by": "TaxOps Engineer"
-    },
     {
       "started_at": "2026-12-07 08:10:22",
       "ended_at": "2026-12-07 22:12:14",
@@ -936,6 +929,13 @@
       "ended_at": "2026-12-07 22:12:14",
       "duration_str": "20m 51s",
       "layer": "🧩 Partial: GIS Map Data (getmapdata)",
+      "acked_by": ""
+    },
+    {
+      "started_at": "2026-12-08 06:03:13",
+      "ended_at": null,
+      "duration_str": "Ongoing 🔴",
+      "layer": "🌐 Frontend / Network / WAF Layer",
       "acked_by": ""
     }
   ]
