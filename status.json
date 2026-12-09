@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-09 06:18:21",
+  "updated_at": "2026-12-09 06:22:29",
   "last_ok": true,
   "incident_acked": false,
   "incident_acked_by": "",
@@ -17,13 +17,13 @@
   ],
   "custom_urls_rev": 1.0,
   "uptime_pct": 100.0,
-  "total_checks": 1786,
+  "total_checks": 1791,
   "outages": 0,
-  "last_duration_sec": 51.65,
-  "last_boot_sec": 44.81,
-  "last_auth_sec": 1.57,
-  "last_config_sec": 3.85,
-  "avg_duration_sec": 23.2,
+  "last_duration_sec": 14.1,
+  "last_boot_sec": 8.09,
+  "last_auth_sec": 1.45,
+  "last_config_sec": 3.16,
+  "avg_duration_sec": 23.22,
   "max_duration_sec": 71.29,
   "ssl_days_left": 163,
   "ssl_expires_at": "2027-05-20",
@@ -34,8 +34,8 @@
       "label": "Tax Declarations (getuserdeclarations)",
       "endpoint": "/be/retaapp/getuserdeclarations",
       "ok": true,
-      "latency_sec": 0.75,
-      "last_checked": "2026-12-09 06:17:45",
+      "latency_sec": 0.71,
+      "last_checked": "2026-12-09 06:22:26",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -44,31 +44,31 @@
     "debts": {
       "label": "Debt Units Claims (getmydebtunitsclaims)",
       "endpoint": "/be/retaapp/getmydebtunitsclaims",
-      "ok": false,
-      "latency_sec": 20.06,
-      "last_checked": "2026-12-09 06:17:45",
-      "error": "Service Error",
+      "ok": true,
+      "latency_sec": 1.98,
+      "last_checked": "2026-12-09 06:22:26",
+      "error": "",
       "acked": false,
       "acked_by": "",
-      "consecutive_failures": 1
+      "consecutive_failures": 0
     },
     "claims": {
       "label": "User Claims & Payments (getclaimsuser)",
       "endpoint": "/be/retaapp/getclaimsuser",
-      "ok": false,
-      "latency_sec": 18.11,
-      "last_checked": "2026-12-09 06:17:45",
-      "error": "Service Error",
+      "ok": true,
+      "latency_sec": 0.97,
+      "last_checked": "2026-12-09 06:22:26",
+      "error": "",
       "acked": false,
       "acked_by": "",
-      "consecutive_failures": 1
+      "consecutive_failures": 0
     },
     "mapdata": {
       "label": "GIS Map Data (getmapdata)",
       "endpoint": "/be/retaapp/getmapdata",
       "ok": true,
-      "latency_sec": 5.84,
-      "last_checked": "2026-12-09 06:17:45",
+      "latency_sec": 9.79,
+      "last_checked": "2026-12-09 06:22:26",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -76,46 +76,6 @@
     }
   },
   "latency_series": [
-    {
-      "t": "05:23:34",
-      "ok": true,
-      "total": 14.66,
-      "boot": 9.12,
-      "auth": 1.33,
-      "config": 2.84
-    },
-    {
-      "t": "05:24:04",
-      "ok": true,
-      "total": 14.19,
-      "boot": 8.32,
-      "auth": 1.55,
-      "config": 2.99
-    },
-    {
-      "t": "05:24:33",
-      "ok": true,
-      "total": 13.28,
-      "boot": 7.7,
-      "auth": 1.47,
-      "config": 2.72
-    },
-    {
-      "t": "05:25:35",
-      "ok": true,
-      "total": 13.26,
-      "boot": 7.67,
-      "auth": 1.35,
-      "config": 2.89
-    },
-    {
-      "t": "05:25:52",
-      "ok": true,
-      "total": 13.58,
-      "boot": 7.71,
-      "auth": 1.38,
-      "config": 3.12
-    },
     {
       "t": "05:26:27",
       "ok": true,
@@ -795,6 +755,46 @@
       "boot": 44.81,
       "auth": 1.57,
       "config": 3.85
+    },
+    {
+      "t": "06:19:16",
+      "ok": true,
+      "total": 50.92,
+      "boot": 44.17,
+      "auth": 1.62,
+      "config": 3.72
+    },
+    {
+      "t": "06:19:35",
+      "ok": true,
+      "total": 15.24,
+      "boot": 8.92,
+      "auth": 1.58,
+      "config": 3.36
+    },
+    {
+      "t": "06:20:06",
+      "ok": true,
+      "total": 15.84,
+      "boot": 7.68,
+      "auth": 1.56,
+      "config": 3.45
+    },
+    {
+      "t": "06:21:10",
+      "ok": true,
+      "total": 50.69,
+      "boot": 44.64,
+      "auth": 1.38,
+      "config": 3.2
+    },
+    {
+      "t": "06:22:26",
+      "ok": true,
+      "total": 14.1,
+      "boot": 8.09,
+      "auth": 1.45,
+      "config": 3.16
     }
   ],
   "incidents": [
@@ -926,15 +926,15 @@
     },
     {
       "started_at": "2026-12-09 06:17:45",
-      "ended_at": null,
-      "duration_str": "Ongoing 🔴",
+      "ended_at": "2026-12-09 06:22:26",
+      "duration_str": "4m 40s",
       "layer": "🧩 Partial: User Claims & Payments (getclaimsuser)",
       "acked_by": ""
     },
     {
       "started_at": "2026-12-09 06:17:45",
-      "ended_at": null,
-      "duration_str": "Ongoing 🔴",
+      "ended_at": "2026-12-09 06:22:26",
+      "duration_str": "4m 9s",
       "layer": "🧩 Partial: Debt Units Claims (getmydebtunitsclaims)",
       "acked_by": ""
     }
