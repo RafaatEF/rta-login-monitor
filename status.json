@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-10 12:29:56",
+  "updated_at": "2026-12-10 12:32:24",
   "last_ok": true,
   "incident_acked": false,
   "incident_acked_by": "",
@@ -24,13 +24,13 @@
   ],
   "custom_urls_rev": 1796815270.5992434,
   "uptime_pct": 100.0,
-  "total_checks": 290,
+  "total_checks": 292,
   "outages": 0,
-  "last_duration_sec": 19.15,
-  "last_boot_sec": 10.06,
-  "last_auth_sec": 1.88,
-  "last_config_sec": 3.97,
-  "avg_duration_sec": 23.26,
+  "last_duration_sec": 52.83,
+  "last_boot_sec": 45.47,
+  "last_auth_sec": 1.86,
+  "last_config_sec": 4.09,
+  "avg_duration_sec": 23.33,
   "max_duration_sec": 56.53,
   "ssl_days_left": 162,
   "ssl_expires_at": "2027-05-20",
@@ -41,8 +41,8 @@
       "label": "Tax Declarations (getuserdeclarations)",
       "endpoint": "/be/retaapp/getuserdeclarations",
       "ok": true,
-      "latency_sec": 0.82,
-      "last_checked": "2026-12-10 12:27:33",
+      "latency_sec": 0.94,
+      "last_checked": "2026-12-10 12:32:16",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -52,8 +52,8 @@
       "label": "Debt Units Claims (getmydebtunitsclaims)",
       "endpoint": "/be/retaapp/getmydebtunitsclaims",
       "ok": true,
-      "latency_sec": 2.46,
-      "last_checked": "2026-12-10 12:27:33",
+      "latency_sec": 2.15,
+      "last_checked": "2026-12-10 12:32:16",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -63,8 +63,8 @@
       "label": "User Claims & Payments (getclaimsuser)",
       "endpoint": "/be/retaapp/getclaimsuser",
       "ok": true,
-      "latency_sec": 1.26,
-      "last_checked": "2026-12-10 12:27:33",
+      "latency_sec": 1.01,
+      "last_checked": "2026-12-10 12:32:16",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -73,43 +73,27 @@
     "mapdata": {
       "label": "GIS Map Data (getmapdata)",
       "endpoint": "/be/retaapp/getmapdata",
-      "ok": true,
-      "latency_sec": 9.09,
-      "last_checked": "2026-12-10 12:27:33",
-      "error": "",
+      "ok": false,
+      "latency_sec": 7.98,
+      "last_checked": "2026-12-10 12:32:16",
+      "error": "Service Error",
       "acked": false,
       "acked_by": "",
-      "consecutive_failures": 0
+      "consecutive_failures": 1
     },
     "url_49b14a07": {
       "label": "RETA API (editdeclaration)",
       "endpoint": "/be/retaapp/editdeclaration",
       "ok": false,
-      "latency_sec": 0.34,
-      "last_checked": "2026-12-10 12:27:33",
+      "latency_sec": 0.33,
+      "last_checked": "2026-12-10 12:32:16",
       "error": "Service Error",
       "acked": true,
       "acked_by": "TaxOps Engineer",
-      "consecutive_failures": 304
+      "consecutive_failures": 305
     }
   },
   "latency_series": [
-    {
-      "t": "11:18:40",
-      "ok": true,
-      "total": 16.47,
-      "boot": 9.24,
-      "auth": 1.97,
-      "config": 3.74
-    },
-    {
-      "t": "11:20:27",
-      "ok": true,
-      "total": 19.01,
-      "boot": 10.01,
-      "auth": 1.78,
-      "config": 3.92
-    },
     {
       "t": "11:20:47",
       "ok": true,
@@ -813,16 +797,25 @@
       "boot": 10.06,
       "auth": 1.88,
       "config": 3.97
+    },
+    {
+      "t": "12:30:23",
+      "ok": true,
+      "total": 16.51,
+      "boot": 9.37,
+      "auth": 1.96,
+      "config": 3.74
+    },
+    {
+      "t": "12:32:16",
+      "ok": true,
+      "total": 52.83,
+      "boot": 45.47,
+      "auth": 1.86,
+      "config": 4.09
     }
   ],
   "incidents": [
-    {
-      "started_at": "2026-12-07 11:59:32",
-      "ended_at": "2026-12-07 22:12:14",
-      "duration_str": "20m 51s",
-      "layer": "🧩 Partial: GIS Map Data (getmapdata)",
-      "acked_by": "TaxOps Engineer"
-    },
     {
       "started_at": "2026-12-07 12:40:39",
       "ended_at": "2026-12-07 22:12:14",
@@ -954,6 +947,13 @@
       "ended_at": "2026-12-10 07:03:49",
       "duration_str": "1m 30s",
       "layer": "🌐 Frontend / Network / WAF Layer",
+      "acked_by": ""
+    },
+    {
+      "started_at": "2026-12-10 12:32:16",
+      "ended_at": null,
+      "duration_str": "Ongoing 🔴",
+      "layer": "🧩 Partial: GIS Map Data (getmapdata)",
       "acked_by": ""
     }
   ]
