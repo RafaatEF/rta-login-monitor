@@ -2695,34 +2695,50 @@ def start_telegram_bot_thread(
         reply_to_message_id: Optional[int] = None,
         reply_markup: Optional[dict[str, Any]] = None,
     ) -> None:
+        reply_http = create_http_session()
         try:
             if photo_path and photo_path.exists():
-                data_payload: dict[str, Any] = {"chat_id": chat_id, "caption": text[:1024]}
-                if reply_to_message_id:
-                    data_payload["reply_to_message_id"] = reply_to_message_id
+                for try_reply_id in ([reply_to_message_id, None] if reply_to_message_id else [None]):
+                    data_payload: dict[str, Any] = {"chat_id": chat_id, "caption": text[:1024]}
+                    if try_reply_id:
+                        data_payload["reply_to_message_id"] = try_reply_id
+                    if reply_markup:
+                        data_payload["reply_markup"] = json.dumps(reply_markup)
+                    try:
+                        with photo_path.open("rb") as f:
+                            pr = reply_http.post(
+                                f"https://api.telegram.org/bot{token}/sendPhoto",
+                                data=data_payload,
+                                files={"photo": f},
+                                timeout=25,
+                            )
+                        if pr.ok:
+                            return
+                        logger.warning("فشل sendPhoto للبوت (%d): %s", pr.status_code, pr.text[:200])
+                    except Exception as photo_exc:
+                        logger.warning("استثناء sendPhoto للبوت: %s", photo_exc)
+
+            for try_reply_id in ([reply_to_message_id, None] if reply_to_message_id else [None]):
+                json_payload: dict[str, Any] = {"chat_id": chat_id, "text": text[:4096], "disable_web_page_preview": True}
+                if try_reply_id:
+                    json_payload["reply_to_message_id"] = try_reply_id
                 if reply_markup:
-                    data_payload["reply_markup"] = json.dumps(reply_markup)
-                with photo_path.open("rb") as f:
-                    pr = bot_http.post(
-                        f"https://api.telegram.org/bot{token}/sendPhoto",
-                        data=data_payload,
-                        files={"photo": f},
-                        timeout=25,
-                    )
-                if pr.ok:
+                    json_payload["reply_markup"] = reply_markup
+                mr = reply_http.post(
+                    f"https://api.telegram.org/bot{token}/sendMessage",
+                    json=json_payload,
+                    timeout=15,
+                )
+                if mr.ok:
                     return
-            json_payload: dict[str, Any] = {"chat_id": chat_id, "text": text, "disable_web_page_preview": True}
-            if reply_to_message_id:
-                json_payload["reply_to_message_id"] = reply_to_message_id
-            if reply_markup:
-                json_payload["reply_markup"] = reply_markup
-            bot_http.post(
-                f"https://api.telegram.org/bot{token}/sendMessage",
-                json=json_payload,
-                timeout=15,
-            )
+                logger.warning("فشل sendMessage للبوت (%d): %s", mr.status_code, mr.text[:200])
         except Exception as exc:
-            logger.debug("فشل إرسال رد فوري للبوت: %s", exc)
+            logger.warning("فشل إرسال رد فوري للبوت: %s", exc)
+        finally:
+            try:
+                reply_http.close()
+            except Exception:
+                pass
 
     def poll_worker() -> None:
         # Auto-sync Telegram Bot Menu commands on worker boot
@@ -2881,14 +2897,18 @@ def start_telegram_bot_thread(
                             send_bot_reply(cb_chat_id, f"⏳ Running live RETA login check... (by {who_cb})")
 
                             def _bg_cb_check(cid_t: str = cb_chat_id, who_t: str = who_cb) -> None:
-                                lr = check_rta_login(logger, shared_browser=None, capture_success_screenshot=True)
-                                bl = f"\n⏱️ Breakdown: 🌐 Boot {lr.boot_sec}s | 🔐 Auth {lr.auth_sec}s | 📎 Config/Home {lr.config_sec}s"
-                                cp = (
-                                    f"✅ RETA Live Check OK ({lr.duration_sec}s){bl}\n👤 Requested by: {who_t}"
-                                    if lr.success
-                                    else f"❌ RETA Live Check FAILED ({lr.duration_sec}s)\nReason: {lr.reason}{bl}\n👤 Requested by: {who_t}"
-                                )
-                                send_bot_reply(cid_t, cp, lr.screenshot_path)
+                                try:
+                                    lr = check_rta_login(logger, shared_browser=None, capture_success_screenshot=True)
+                                    bl = f"\n⏱️ Breakdown: 🌐 Boot {lr.boot_sec}s | 🔐 Auth {lr.auth_sec}s | 📎 Config/Home {lr.config_sec}s"
+                                    cp = (
+                                        f"✅ RETA Live Check OK ({lr.duration_sec}s){bl}\n👤 Requested by: {who_t}"
+                                        if lr.success
+                                        else f"❌ RETA Live Check FAILED ({lr.duration_sec}s)\nReason: {lr.reason}{bl}\n👤 Requested by: {who_t}"
+                                    )
+                                    send_bot_reply(cid_t, cp, lr.screenshot_path)
+                                except Exception as bg_exc:
+                                    logger.error("خطأ أثناء تنفيذ فحص الدخول عبر الزر: %s", bg_exc)
+                                    send_bot_reply(cid_t, f"❌ تعذر إتمام الفحص الفوري: {bg_exc}\n👤 Requested by: {who_t}")
 
                             threading.Thread(target=_bg_cb_check, daemon=True).start()
                         elif cb_data == "act:services":
@@ -2896,38 +2916,42 @@ def start_telegram_bot_thread(
                             send_bot_reply(cb_chat_id, f"⏳ Checking Login + all {len(all_defs_cb)} Monitored Services & URLs... (by {who_cb})")
 
                             def _bg_cb_services(cid_t: str = cb_chat_id, who_t: str = who_cb) -> None:
-                                cur_urls_snap = get_custom_urls(state)
-                                sr_all = check_rta_login(
-                                    logger,
-                                    shared_browser=None,
-                                    capture_success_screenshot=True,
-                                    check_core_services=True,
-                                    custom_urls=cur_urls_snap,
-                                )
-                                if not sr_all.success:
-                                    send_bot_reply(cid_t, f"❌ Login Failed ({sr_all.duration_sec}s): {sr_all.reason}\n👤 Requested by: {who_t}", sr_all.screenshot_path)
-                                else:
-                                    defs_now = get_all_service_defs(state)
-                                    now_s = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                                    svcs_st = sync_services_state_with_defs(state)
-                                    sl = [f"🧩 RETA Services & Monitored URLs (Login: {sr_all.duration_sec}s 🟢):"]
-                                    chosen_cb_shot = sr_all.screenshot_path
-                                    for sk, meta in defs_now.items():
-                                        s_item = (sr_all.core_services or {}).get(sk) or {}
-                                        s_ok_b = s_item.get("ok")
-                                        if s_ok_b is not None and sk in svcs_st:
-                                            svcs_st[sk]["ok"] = bool(s_ok_b)
-                                            svcs_st[sk]["latency_sec"] = float(s_item.get("latency_sec") or 0.0)
-                                            svcs_st[sk]["last_checked"] = now_s
-                                            svcs_st[sk]["error"] = "" if s_ok_b else str(s_item.get("error") or "")
-                                        err_t = f" — {s_item.get('error')}" if not s_ok_b else ""
-                                        sl.append(f"• {meta['label']}: {'🟢 OK' if s_ok_b else '🔴 DOWN'} ({s_item.get('latency_sec', 0.0)}s){err_t}")
-                                        if not s_ok_b and s_item.get("screenshot_path"):
-                                            chosen_cb_shot = s_item["screenshot_path"]
-                                    save_state_obj(state)
-                                    threading.Thread(target=publish_status_to_gh_pages, args=(state, logger, True), daemon=True).start()
-                                    sl.append(f"👤 Requested by: {who_t}")
-                                    send_bot_reply(cid_t, "\n".join(sl), chosen_cb_shot)
+                                try:
+                                    cur_urls_snap = get_custom_urls(state)
+                                    sr_all = check_rta_login(
+                                        logger,
+                                        shared_browser=None,
+                                        capture_success_screenshot=True,
+                                        check_core_services=True,
+                                        custom_urls=cur_urls_snap,
+                                    )
+                                    if not sr_all.success:
+                                        send_bot_reply(cid_t, f"❌ Login Failed ({sr_all.duration_sec}s): {sr_all.reason}\n👤 Requested by: {who_t}", sr_all.screenshot_path)
+                                    else:
+                                        defs_now = get_all_service_defs(state)
+                                        now_s = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                                        svcs_st = sync_services_state_with_defs(state)
+                                        sl = [f"🧩 RETA Services & Monitored URLs (Login: {sr_all.duration_sec}s 🟢):"]
+                                        chosen_cb_shot = sr_all.screenshot_path
+                                        for sk, meta in defs_now.items():
+                                            s_item = (sr_all.core_services or {}).get(sk) or {}
+                                            s_ok_b = s_item.get("ok")
+                                            if s_ok_b is not None and sk in svcs_st:
+                                                svcs_st[sk]["ok"] = bool(s_ok_b)
+                                                svcs_st[sk]["latency_sec"] = float(s_item.get("latency_sec") or 0.0)
+                                                svcs_st[sk]["last_checked"] = now_s
+                                                svcs_st[sk]["error"] = "" if s_ok_b else str(s_item.get("error") or "")
+                                            err_t = f" — {s_item.get('error')}" if not s_ok_b else ""
+                                            sl.append(f"• {meta['label']}: {'🟢 OK' if s_ok_b else '🔴 DOWN'} ({s_item.get('latency_sec', 0.0)}s){err_t}")
+                                            if not s_ok_b and s_item.get("screenshot_path"):
+                                                chosen_cb_shot = s_item["screenshot_path"]
+                                        save_state_obj(state)
+                                        threading.Thread(target=publish_status_to_gh_pages, args=(state, logger, True), daemon=True).start()
+                                        sl.append(f"👤 Requested by: {who_t}")
+                                        send_bot_reply(cid_t, "\n".join(sl), chosen_cb_shot)
+                                except Exception as bg_exc:
+                                    logger.error("خطأ أثناء تنفيذ فحص الخدمات عبر الزر: %s", bg_exc)
+                                    send_bot_reply(cid_t, f"❌ تعذر إتمام الفحص الفوري للخدمات: {bg_exc}\n👤 Requested by: {who_t}")
 
                             threading.Thread(target=_bg_cb_services, daemon=True).start()
                         continue
@@ -2991,13 +3015,17 @@ def start_telegram_bot_thread(
                         )
 
                         def _bg_cmd_check(cid_t: str = chat_id, mid_t: Optional[int] = msg_id, bf_t: str = by_footer) -> None:
-                            live_res = check_rta_login(logger, shared_browser=None, capture_success_screenshot=True)
-                            b_line = f"\n⏱️ Breakdown: 🌐 Boot {live_res.boot_sec}s | 🔐 Auth {live_res.auth_sec}s | 📎 Config/Home {live_res.config_sec}s"
-                            if live_res.success:
-                                cap = f"✅ RETA Live Check OK ({live_res.duration_sec}s) — Login & Home APIs Healthy{b_line}{bf_t}"
-                            else:
-                                cap = f"❌ RETA Live Check FAILED ({live_res.duration_sec}s)\nReason: {live_res.reason}{b_line}{bf_t}"
-                            send_bot_reply(cid_t, cap, live_res.screenshot_path, reply_to_message_id=mid_t)
+                            try:
+                                live_res = check_rta_login(logger, shared_browser=None, capture_success_screenshot=True)
+                                b_line = f"\n⏱️ Breakdown: 🌐 Boot {live_res.boot_sec}s | 🔐 Auth {live_res.auth_sec}s | 📎 Config/Home {live_res.config_sec}s"
+                                if live_res.success:
+                                    cap = f"✅ RETA Live Check OK ({live_res.duration_sec}s) — Login & Home APIs Healthy{b_line}{bf_t}"
+                                else:
+                                    cap = f"❌ RETA Live Check FAILED ({live_res.duration_sec}s)\nReason: {live_res.reason}{b_line}{bf_t}"
+                                send_bot_reply(cid_t, cap, live_res.screenshot_path, reply_to_message_id=mid_t)
+                            except Exception as bg_exc:
+                                logger.error("خطأ أثناء تنفيذ /check في الخلفية: %s", bg_exc)
+                                send_bot_reply(cid_t, f"❌ تعذر إتمام الفحص الفوري: {bg_exc}{bf_t}", reply_to_message_id=mid_t)
 
                         threading.Thread(target=_bg_cmd_check, daemon=True).start()
                     elif cmd == "/services":
@@ -3009,45 +3037,53 @@ def start_telegram_bot_thread(
                         )
 
                         def _bg_cmd_services(cid_t: str = chat_id, mid_t: Optional[int] = msg_id, bf_t: str = by_footer) -> None:
-                            svc_res = check_rta_login(
-                                logger,
-                                shared_browser=None,
-                                capture_success_screenshot=True,
-                                check_core_services=True,
-                                custom_urls=get_custom_urls(state),
-                            )
-                            if not svc_res.success:
-                                send_bot_reply(
-                                    cid_t,
-                                    f"❌ Login Failed before Core Services ({svc_res.duration_sec}s)\nReason: {svc_res.reason}{bf_t}",
-                                    svc_res.screenshot_path,
-                                    reply_to_message_id=mid_t,
+                            try:
+                                svc_res = check_rta_login(
+                                    logger,
+                                    shared_browser=None,
+                                    capture_success_screenshot=True,
+                                    check_core_services=True,
+                                    custom_urls=get_custom_urls(state),
                                 )
-                            else:
-                                defs_now = get_all_service_defs(state)
-                                now_s = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                                svcs_st = sync_services_state_with_defs(state)
-                                s_lines = [f"🧩 RETA Services & Monitored URLs Live Check (Login: {svc_res.duration_sec}s 🟢):"]
-                                chosen_shot = svc_res.screenshot_path
-                                for sk, meta in defs_now.items():
-                                    sr = (svc_res.core_services or {}).get(sk) or {}
-                                    ok_flag = sr.get("ok")
-                                    if ok_flag is not None and sk in svcs_st:
-                                        svcs_st[sk]["ok"] = bool(ok_flag)
-                                        svcs_st[sk]["latency_sec"] = float(sr.get("latency_sec") or 0.0)
-                                        svcs_st[sk]["last_checked"] = now_s
-                                        svcs_st[sk]["error"] = "" if ok_flag else str(sr.get("error") or "")
-                                    ic = "🟢 OK" if ok_flag else "🔴 DOWN"
-                                    err_tail = f" — {sr.get('error')}" if not ok_flag else ""
-                                    s_lines.append(f"• {meta['label']}: {ic} ({sr.get('latency_sec', 0.0)}s){err_tail}")
-                                    if not ok_flag and sr.get("screenshot_path"):
-                                        chosen_shot = sr["screenshot_path"]
-                                save_state_obj(state)
-                                threading.Thread(target=publish_status_to_gh_pages, args=(state, logger, True), daemon=True).start()
+                                if not svc_res.success:
+                                    send_bot_reply(
+                                        cid_t,
+                                        f"❌ Login Failed before Core Services ({svc_res.duration_sec}s)\nReason: {svc_res.reason}{bf_t}",
+                                        svc_res.screenshot_path,
+                                        reply_to_message_id=mid_t,
+                                    )
+                                else:
+                                    defs_now = get_all_service_defs(state)
+                                    now_s = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                                    svcs_st = sync_services_state_with_defs(state)
+                                    s_lines = [f"🧩 RETA Services & Monitored URLs Live Check (Login: {svc_res.duration_sec}s 🟢):"]
+                                    chosen_shot = svc_res.screenshot_path
+                                    for sk, meta in defs_now.items():
+                                        sr = (svc_res.core_services or {}).get(sk) or {}
+                                        ok_flag = sr.get("ok")
+                                        if ok_flag is not None and sk in svcs_st:
+                                            svcs_st[sk]["ok"] = bool(ok_flag)
+                                            svcs_st[sk]["latency_sec"] = float(sr.get("latency_sec") or 0.0)
+                                            svcs_st[sk]["last_checked"] = now_s
+                                            svcs_st[sk]["error"] = "" if ok_flag else str(sr.get("error") or "")
+                                        ic = "🟢 OK" if ok_flag else "🔴 DOWN"
+                                        err_tail = f" — {sr.get('error')}" if not ok_flag else ""
+                                        s_lines.append(f"• {meta['label']}: {ic} ({sr.get('latency_sec', 0.0)}s){err_tail}")
+                                        if not ok_flag and sr.get("screenshot_path"):
+                                            chosen_shot = sr["screenshot_path"]
+                                    save_state_obj(state)
+                                    threading.Thread(target=publish_status_to_gh_pages, args=(state, logger, True), daemon=True).start()
+                                    send_bot_reply(
+                                        cid_t,
+                                        "\n".join(s_lines) + bf_t,
+                                        chosen_shot,
+                                        reply_to_message_id=mid_t,
+                                    )
+                            except Exception as bg_exc:
+                                logger.error("خطأ أثناء تنفيذ /services في الخلفية: %s", bg_exc)
                                 send_bot_reply(
                                     cid_t,
-                                    "\n".join(s_lines) + bf_t,
-                                    chosen_shot,
+                                    f"❌ تعذر إتمام الفحص الفوري للخدمات: {bg_exc}{bf_t}",
                                     reply_to_message_id=mid_t,
                                 )
 
