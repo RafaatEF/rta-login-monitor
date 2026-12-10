@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-10 12:45:57",
+  "updated_at": "2026-12-10 12:47:45",
   "last_ok": true,
   "incident_acked": false,
   "incident_acked_by": "",
@@ -24,13 +24,13 @@
   ],
   "custom_urls_rev": 1796815270.5992434,
   "uptime_pct": 100.0,
-  "total_checks": 308,
+  "total_checks": 311,
   "outages": 0,
-  "last_duration_sec": 49.68,
-  "last_boot_sec": 43.94,
-  "last_auth_sec": 1.65,
-  "last_config_sec": 2.84,
-  "avg_duration_sec": 23.77,
+  "last_duration_sec": 14.43,
+  "last_boot_sec": 8.1,
+  "last_auth_sec": 1.63,
+  "last_config_sec": 3.29,
+  "avg_duration_sec": 23.81,
   "max_duration_sec": 56.53,
   "ssl_days_left": 162,
   "ssl_expires_at": "2027-05-20",
@@ -77,8 +77,8 @@
       "latency_sec": 19.55,
       "last_checked": "2026-12-10 12:44:57",
       "error": "Service Error",
-      "acked": false,
-      "acked_by": "",
+      "acked": true,
+      "acked_by": "TaxOps Engineer",
       "consecutive_failures": 4
     },
     "url_49b14a07": {
@@ -94,30 +94,6 @@
     }
   },
   "latency_series": [
-    {
-      "t": "11:36:43",
-      "ok": true,
-      "total": 16.43,
-      "boot": 9.2,
-      "auth": 1.84,
-      "config": 3.87
-    },
-    {
-      "t": "11:38:28",
-      "ok": true,
-      "total": 17.61,
-      "boot": 8.01,
-      "auth": 2.37,
-      "config": 3.93
-    },
-    {
-      "t": "11:39:44",
-      "ok": true,
-      "total": 15.68,
-      "boot": 8.39,
-      "auth": 1.83,
-      "config": 3.96
-    },
     {
       "t": "11:40:04",
       "ok": true,
@@ -813,6 +789,30 @@
       "boot": 43.94,
       "auth": 1.65,
       "config": 2.84
+    },
+    {
+      "t": "12:46:19",
+      "ok": true,
+      "total": 17.02,
+      "boot": 9.72,
+      "auth": 1.35,
+      "config": 2.85
+    },
+    {
+      "t": "12:47:26",
+      "ok": true,
+      "total": 53.47,
+      "boot": 44.78,
+      "auth": 1.64,
+      "config": 5.68
+    },
+    {
+      "t": "12:47:44",
+      "ok": true,
+      "total": 14.43,
+      "boot": 8.1,
+      "auth": 1.63,
+      "config": 3.29
     }
   ],
   "incidents": [
@@ -954,7 +954,7 @@
       "ended_at": null,
       "duration_str": "Ongoing 🔴",
       "layer": "🧩 Partial: GIS Map Data (getmapdata)",
-      "acked_by": ""
+      "acked_by": "TaxOps Engineer"
     }
   ]
 }
