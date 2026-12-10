@@ -296,7 +296,12 @@ def _extract_sibling_err_msg(d: dict[str, Any], root: Optional[dict[str, Any]] =
     return " | ".join(parts[:2])
 
 
-def detect_json_payload_error(payload: Any, _root: Optional[dict[str, Any]] = None, _depth: int = 0) -> Optional[str]:
+def detect_json_payload_error(
+    payload: Any,
+    _root: Optional[dict[str, Any]] = None,
+    _depth: int = 0,
+    accepted_status_codes: Optional[set[str]] = None,
+) -> Optional[str]:
     """
     Deeply inspect JSON API responses so that EVEN IF HTTP=200 and outer responseCode='200',
     any inner application error code (e.g. status_code='9999', errorCode='9999', General error,
@@ -317,7 +322,8 @@ def detect_json_payload_error(payload: Any, _root: Optional[dict[str, Any]] = No
 
         if k_norm in ("status_code", "statuscode"):
             # "0" / "200" / "" = OK; "90" is handled by manual-session preemption guard
-            if v_str not in ("", "0", "00", "200") and v_low not in ("ok", "success", "90"):
+            ok_codes = {"", "0", "00", "200"} | (accepted_status_codes or set())
+            if v_str not in ok_codes and v_low not in ("ok", "success", "90"):
                 msg = _extract_sibling_err_msg(payload, root)
                 return f"{k}={v_str}" + (f" ({msg})" if msg else "")
 
@@ -351,7 +357,12 @@ def detect_json_payload_error(payload: Any, _root: Optional[dict[str, Any]] = No
             continue
         unwrapped_v = _unwrap_json_value(v) if isinstance(v, str) else v
         if isinstance(unwrapped_v, dict):
-            nested_err = detect_json_payload_error(unwrapped_v, _root=root, _depth=_depth + 1)
+            nested_err = detect_json_payload_error(
+                unwrapped_v,
+                _root=root,
+                _depth=_depth + 1,
+                accepted_status_codes=accepted_status_codes,
+            )
             if nested_err:
                 return nested_err
     return None
@@ -993,7 +1004,9 @@ def _run_check_with_browser(
                                 if st_c == "90" or "انتهت صلاحية الجلسة" in st_m:
                                     return {"ok": True, "preempted": True, "latency_sec": lat_api, "error": "", "screenshot_path": None}
 
-                                deep_err_api = detect_json_payload_error(j_obj)
+                                ep_tail = (urlparse(ep_url).path or "").rstrip("/").rsplit("/", 1)[-1].lower()
+                                accepted_codes = {"995"} if ep_tail == "editdeclaration" else set()
+                                deep_err_api = detect_json_payload_error(j_obj, accepted_status_codes=accepted_codes)
                                 if deep_err_api:
                                     last_err_api = f"HTTP {h_st} — {deep_err_api}"
                                 elif mode == "emc_map":
@@ -1037,7 +1050,7 @@ def _run_check_with_browser(
                                         if r_code == "200" and h_code == "200":
                                             return {"ok": True, "latency_sec": lat_api, "error": "", "screenshot_path": None}
                                         last_err_api = f"ESB responseCode={r_code or h_code or 'ERR'}"
-                                    elif h_st == 200 and st_c == "0":
+                                    elif h_st == 200 and st_c in ({"0"} | accepted_codes):
                                         return {"ok": True, "latency_sec": lat_api, "error": "", "screenshot_path": None}
                                     else:
                                         last_err_api = f"HTTP {h_st} status_code={st_c or '?'} ({st_m or 'Backend Error'})"
