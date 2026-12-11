@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-11 13:44:10",
+  "updated_at": "2026-12-11 13:44:52",
   "last_ok": true,
   "incident_acked": false,
   "incident_acked_by": "",
@@ -24,13 +24,13 @@
   ],
   "custom_urls_rev": 1796815270.5992434,
   "uptime_pct": 100.0,
-  "total_checks": 472,
+  "total_checks": 473,
   "outages": 0,
-  "last_duration_sec": 13.5,
-  "last_boot_sec": 7.67,
-  "last_auth_sec": 1.63,
-  "last_config_sec": 2.9,
-  "avg_duration_sec": 19.49,
+  "last_duration_sec": 14.71,
+  "last_boot_sec": 8.52,
+  "last_auth_sec": 1.61,
+  "last_config_sec": 3.29,
+  "avg_duration_sec": 19.48,
   "max_duration_sec": 62.58,
   "ssl_days_left": 161,
   "ssl_expires_at": "2027-05-20",
@@ -55,8 +55,8 @@
       "latency_sec": 20.24,
       "last_checked": "2026-12-11 13:43:39",
       "error": "Service Error",
-      "acked": false,
-      "acked_by": "",
+      "acked": true,
+      "acked_by": "TaxOps Engineer",
       "consecutive_failures": 1
     },
     "claims": {
@@ -94,14 +94,6 @@
     }
   },
   "latency_series": [
-    {
-      "t": "12:38:13",
-      "ok": true,
-      "total": 13.21,
-      "boot": 7.64,
-      "auth": 1.43,
-      "config": 2.85
-    },
     {
       "t": "12:38:43",
       "ok": true,
@@ -813,6 +805,14 @@
       "boot": 7.67,
       "auth": 1.63,
       "config": 2.9
+    },
+    {
+      "t": "13:44:29",
+      "ok": true,
+      "total": 14.71,
+      "boot": 8.52,
+      "auth": 1.61,
+      "config": 3.29
     }
   ],
   "incidents": [
@@ -954,7 +954,7 @@
       "ended_at": null,
       "duration_str": "Ongoing 🔴",
       "layer": "🧩 Partial: Debt Units Claims (getmydebtunitsclaims)",
-      "acked_by": ""
+      "acked_by": "TaxOps Engineer"
     }
   ]
 }
