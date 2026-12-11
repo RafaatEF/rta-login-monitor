@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-11 06:22:19",
+  "updated_at": "2026-12-11 06:26:11",
   "last_ok": true,
   "incident_acked": false,
   "incident_acked_by": "",
@@ -24,13 +24,13 @@
   ],
   "custom_urls_rev": 1796815270.5992434,
   "uptime_pct": 100.0,
-  "total_checks": 1718,
+  "total_checks": 1724,
   "outages": 0,
-  "last_duration_sec": 18.55,
-  "last_boot_sec": 11.57,
-  "last_auth_sec": 1.76,
-  "last_config_sec": 3.79,
-  "avg_duration_sec": 23.45,
+  "last_duration_sec": 18.57,
+  "last_boot_sec": 9.51,
+  "last_auth_sec": 1.77,
+  "last_config_sec": 4.1,
+  "avg_duration_sec": 23.43,
   "max_duration_sec": 64.46,
   "ssl_days_left": 161,
   "ssl_expires_at": "2027-05-20",
@@ -41,8 +41,8 @@
       "label": "Tax Declarations (getuserdeclarations)",
       "endpoint": "/be/retaapp/getuserdeclarations",
       "ok": true,
-      "latency_sec": 0.75,
-      "last_checked": "2026-12-11 06:21:57",
+      "latency_sec": 0.85,
+      "last_checked": "2026-12-11 06:25:55",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -52,8 +52,8 @@
       "label": "Debt Units Claims (getmydebtunitsclaims)",
       "endpoint": "/be/retaapp/getmydebtunitsclaims",
       "ok": true,
-      "latency_sec": 2.11,
-      "last_checked": "2026-12-11 06:21:57",
+      "latency_sec": 2.04,
+      "last_checked": "2026-12-11 06:25:55",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -63,8 +63,8 @@
       "label": "User Claims & Payments (getclaimsuser)",
       "endpoint": "/be/retaapp/getclaimsuser",
       "ok": true,
-      "latency_sec": 0.99,
-      "last_checked": "2026-12-11 06:21:57",
+      "latency_sec": 1.06,
+      "last_checked": "2026-12-11 06:25:55",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -73,20 +73,20 @@
     "mapdata": {
       "label": "GIS Map Data (getmapdata)",
       "endpoint": "/be/retaapp/getmapdata",
-      "ok": false,
-      "latency_sec": 6.99,
-      "last_checked": "2026-12-11 06:21:57",
-      "error": "Service Error",
-      "acked": true,
-      "acked_by": "TaxOps Engineer",
-      "consecutive_failures": 11
+      "ok": true,
+      "latency_sec": 8.32,
+      "last_checked": "2026-12-11 06:25:55",
+      "error": "",
+      "acked": false,
+      "acked_by": "",
+      "consecutive_failures": 0
     },
     "url_49b14a07": {
       "label": "RETA API (editdeclaration)",
       "endpoint": "/be/retaapp/editdeclaration",
       "ok": true,
-      "latency_sec": 0.55,
-      "last_checked": "2026-12-11 06:21:57",
+      "latency_sec": 0.33,
+      "last_checked": "2026-12-11 06:25:55",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -94,54 +94,6 @@
     }
   },
   "latency_series": [
-    {
-      "t": "05:26:06",
-      "ok": true,
-      "total": 20.41,
-      "boot": 14.62,
-      "auth": 1.54,
-      "config": 2.94
-    },
-    {
-      "t": "05:26:27",
-      "ok": true,
-      "total": 17.71,
-      "boot": 8.89,
-      "auth": 2.03,
-      "config": 3.68
-    },
-    {
-      "t": "05:26:57",
-      "ok": true,
-      "total": 17.32,
-      "boot": 8.9,
-      "auth": 1.53,
-      "config": 3.78
-    },
-    {
-      "t": "05:27:25",
-      "ok": true,
-      "total": 15.42,
-      "boot": 8.74,
-      "auth": 1.61,
-      "config": 3.69
-    },
-    {
-      "t": "05:28:17",
-      "ok": true,
-      "total": 36.74,
-      "boot": 28.53,
-      "auth": 1.66,
-      "config": 3.39
-    },
-    {
-      "t": "05:28:56",
-      "ok": true,
-      "total": 35.08,
-      "boot": 28.68,
-      "auth": 1.61,
-      "config": 3.38
-    },
     {
       "t": "05:29:35",
       "ok": true,
@@ -813,6 +765,54 @@
       "boot": 11.57,
       "auth": 1.76,
       "config": 3.79
+    },
+    {
+      "t": "06:22:49",
+      "ok": true,
+      "total": 18.6,
+      "boot": 9.51,
+      "auth": 1.77,
+      "config": 4.11
+    },
+    {
+      "t": "06:23:18",
+      "ok": true,
+      "total": 17.17,
+      "boot": 9.88,
+      "auth": 1.64,
+      "config": 4.23
+    },
+    {
+      "t": "06:23:49",
+      "ok": true,
+      "total": 18.17,
+      "boot": 11.13,
+      "auth": 1.79,
+      "config": 3.91
+    },
+    {
+      "t": "06:24:20",
+      "ok": true,
+      "total": 19.45,
+      "boot": 10.8,
+      "auth": 1.74,
+      "config": 3.72
+    },
+    {
+      "t": "06:24:50",
+      "ok": true,
+      "total": 19.25,
+      "boot": 11.54,
+      "auth": 2.07,
+      "config": 4.22
+    },
+    {
+      "t": "06:25:55",
+      "ok": true,
+      "total": 18.57,
+      "boot": 9.51,
+      "auth": 1.77,
+      "config": 4.1
     }
   ],
   "incidents": [
@@ -951,8 +951,8 @@
     },
     {
       "started_at": "2026-12-11 05:21:57",
-      "ended_at": null,
-      "duration_str": "Ongoing 🔴",
+      "ended_at": "2026-12-11 06:25:55",
+      "duration_str": "1h 3m 59s",
       "layer": "🧩 Partial: GIS Map Data (getmapdata)",
       "acked_by": "TaxOps Engineer"
     }
