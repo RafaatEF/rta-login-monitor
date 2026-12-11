@@ -1901,16 +1901,48 @@ def maybe_check_ocr_dependencies(state: dict[str, Any], ocr_urls: list[str], log
             issues.append(f"{urlparse(u).hostname or u} unreachable ({exc.__class__.__name__})")
 
     prev_ocr_ok = ocr_state.get("ok")
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     ocr_state["ok"] = all_ok
     ocr_state["last_checked_ts"] = now_ts
-    ocr_state["last_checked"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    ocr_state["last_checked"] = now_str
     ocr_state["ssl_min_days"] = min_ssl_days
     ocr_state["summary"] = f"Healthy ({len(urls_to_check)} endpoints)" if all_ok and not issues else "; ".join(issues)
-    save_state_obj(state)
 
-    if not all_ok and prev_ocr_ok is not False and not is_alerts_muted(state):
-        msg = f"Dear TaxOps Team, Warning: RETA Linked OCR Server Issue Detected ({ocr_state['summary']})"
-        dispatch_all_targets(state, msg, screenshot_path=None, logger=logger, include_sms=False)
+    if not all_ok and prev_ocr_ok is not False:
+        ocr_state["started_ts"] = now_ts
+        incidents = state.setdefault("incidents", [])
+        incidents.append(
+            {
+                "started_at": now_str,
+                "ended_at": None,
+                "duration_str": "Ongoing 🔴",
+                "layer": "🆔 Linked OCR Servers",
+                "acked_by": "",
+            }
+        )
+        if len(incidents) > 50:
+            state["incidents"] = incidents[-50:]
+        if not is_alerts_muted(state):
+            msg = f"Dear TaxOps Team, Warning: RETA Linked OCR Server Issue Detected ({ocr_state['summary']})"
+            dispatch_all_targets(state, msg, screenshot_path=None, logger=logger, include_sms=False)
+    elif all_ok and prev_ocr_ok is False:
+        started_ts = ocr_state.get("started_ts")
+        down_dur = format_human_duration(now_ts - float(started_ts)) if started_ts else "Recovered"
+        ocr_state["started_ts"] = None
+        for inc in reversed(state.get("incidents") or []):
+            if inc.get("ended_at") is None and "OCR" in str(inc.get("layer") or ""):
+                inc["ended_at"] = now_str
+                inc["duration_str"] = down_dur
+        if not is_alerts_muted(state):
+            dispatch_all_targets(
+                state,
+                f"Dear TaxOps Team, RETA Linked OCR Servers are Back Up (OK)\n⏱️ Downtime: {down_dur}",
+                screenshot_path=None,
+                logger=logger,
+                include_sms=False,
+            )
+
+    save_state_obj(state)
 
 
 def build_sla_csv_bytes(state: dict[str, Any]) -> bytes:
@@ -2178,7 +2210,7 @@ def load_state() -> dict[str, Any]:
                             cur_sv["acked"] = True
                             cur_sv["acked_by"] = str(r_sv.get("acked_by") or base.get("incident_acked_by") or "Acked")
                 if not base.get("incidents") and rem.get("incidents"):
-                    base["incidents"] = rem["incidents"][-20:]
+                    base["incidents"] = rem["incidents"][-50:]
         except Exception:
             pass
     sync_services_state_with_defs(base)
@@ -2231,7 +2263,7 @@ def publish_status_to_gh_pages(state: dict[str, Any], logger: logging.Logger, fo
             }
 
         sanitized_incidents = []
-        for inc in (state.get("incidents") or [])[-20:]:
+        for inc in (state.get("incidents") or [])[-50:]:
             if not isinstance(inc, dict):
                 continue
             inc_copy = dict(inc)
@@ -2306,6 +2338,156 @@ def format_history_text(state: dict[str, Any]) -> str:
         ack_str = f" | Ack: {inc['acked_by']}" if inc.get("acked_by") else ""
         lines.append(f"• [{st_at}] Duration: {dur}\n  Layer: {layer}{ack_str}")
     return "\n".join(lines)
+
+
+def _incident_matches_service(inc: dict[str, Any], svc_key: str, all_defs: dict[str, dict[str, str]]) -> bool:
+    layer = str(inc.get("layer") or "")
+    layer_low = layer.lower()
+    if svc_key == "login":
+        return (not layer.startswith("🧩 Partial:")) and ("ocr" not in layer_low)
+    if svc_key == "ocr":
+        return "ocr" in layer_low
+    meta = all_defs.get(svc_key)
+    if not meta:
+        return svc_key.lower() in layer_low
+    lbl = meta["label"].lower()
+    ep = meta["endpoint"].lower()
+    ep_seg = ep.rstrip("/").rsplit("/", 1)[-1]
+    return (lbl in layer_low) or (ep in layer_low) or (bool(ep_seg) and ep_seg in layer_low)
+
+
+def _resolve_logs_service_key(state: dict[str, Any], raw_query: str) -> Optional[str]:
+    q = (raw_query or "").strip().lower()
+    if not q or q in ("all", "الكل", "summary"):
+        return "all"
+    if q in ("login", "portal", "waf", "auth", "config", "دخول", "الدخول", "اللوجن"):
+        return "login"
+    if q in ("ocr", "id", "passport", "هوية", "البطاقة"):
+        return "ocr"
+    all_defs = get_all_service_defs(state)
+    if q in all_defs:
+        return q
+    for sk, meta in all_defs.items():
+        if q in sk.lower() or q in meta["label"].lower() or q in meta["endpoint"].lower():
+            return sk
+    return None
+
+
+def build_service_logs_keyboard(state: dict[str, Any]) -> dict[str, Any]:
+    all_defs = get_all_service_defs(state)
+    buttons: list[dict[str, str]] = [
+        {"text": "🔐 Login", "callback_data": "act:logs:login"},
+        {"text": "🆔 OCR", "callback_data": "act:logs:ocr"},
+    ]
+    for sk, meta in all_defs.items():
+        short_n = meta["label"].split(" (")[0]
+        if sk not in CORE_SERVICE_DEFS:
+            seg = meta["endpoint"].rstrip("/").rsplit("/", 1)[-1]
+            short_n = seg if seg else short_n
+        buttons.append({"text": f"🧩 {short_n[:18]}", "callback_data": f"act:logs:{sk}"[:64]})
+
+    rows: list[list[dict[str, str]]] = []
+    for i in range(0, len(buttons), 2):
+        rows.append(buttons[i : i + 2])
+    rows.append([{"text": "📋 ملخص اليوم لكل الخدمات", "callback_data": "act:logs:all"}])
+    return {"inline_keyboard": rows}
+
+
+def format_service_today_logs(state: dict[str, Any], raw_query: str = "") -> str:
+    today_str = datetime.now().strftime("%Y-%m-%d")
+    all_defs = get_all_service_defs(state)
+    svcs_map = sync_services_state_with_defs(state)
+    incidents_today = [
+        inc
+        for inc in (state.get("incidents") or [])
+        if isinstance(inc, dict) and str(inc.get("started_at") or "").startswith(today_str)
+    ]
+
+    svc_key = _resolve_logs_service_key(state, raw_query)
+    if svc_key is None:
+        avail = ", ".join(["login", "ocr"] + list(all_defs.keys()))
+        return f"⚠️ لم يتم العثور على خدمة باسم '{raw_query}'.\nالخدمات المتاحة: {avail}\nأو اختر الخدمة بضغطة زر بالأسفل:"
+
+    if svc_key == "all":
+        lines = [f"📋 سجل أعطال اليوم ({today_str} بتوقيت القاهرة) لكل الخدمات:"]
+        # Summary per service
+        summary_targets: list[tuple[str, str, Optional[bool]]] = [
+            ("login", "🔐 Login & Portal", state.get("last_ok")),
+        ]
+        for sk, meta in all_defs.items():
+            sv = svcs_map.get(sk) or {}
+            short_l = meta["label"].split(" (")[0] if sk in CORE_SERVICE_DEFS else meta["label"]
+            summary_targets.append((sk, f"🧩 {short_l}", sv.get("ok")))
+        ocr_h = state.get("ocr_health") or {}
+        summary_targets.append(("ocr", "🆔 Linked OCR Servers", ocr_h.get("ok")))
+
+        for k_s, title_s, cur_ok in summary_targets:
+            matched = [inc for inc in incidents_today if _incident_matches_service(inc, k_s, all_defs)]
+            cur_ic = "🟢" if cur_ok is True else ("🔴" if cur_ok is False else "⏳")
+            if not matched:
+                lines.append(f"  {cur_ic} {title_s}: ✅ لا توجد مشاكل اليوم")
+            else:
+                ongoing = any(m.get("ended_at") is None for m in matched)
+                tag = " (عطل مستمر الآن 🔴)" if ongoing else ""
+                lines.append(f"  {cur_ic} {title_s}: ⚠️ {len(matched)} عطل اليوم{tag}")
+
+        if incidents_today:
+            lines.append("")
+            lines.append(f"🕒 تفاصيل أحدث أعطال اليوم ({len(incidents_today)}):")
+            for inc in reversed(incidents_today[-8:]):
+                st_t = str(inc.get("started_at") or "").split(" ")[-1]
+                en_t = str(inc.get("ended_at") or "الآن").split(" ")[-1] if inc.get("ended_at") else "مستمر 🔴"
+                lines.append(f"  • [{st_t} → {en_t}] ({inc.get('duration_str', 'Ongoing')}) — {inc.get('layer', 'Portal')}")
+        else:
+            lines.append("\n✅ ممتاز! صفر أعطال مسجلة اليوم لجميع الخدمات.")
+        lines.append("\n👇 اضغط على أي خدمة بالأسفل لفحص سجلها التفصيلي:")
+        return "\n".join(lines)
+
+    # Specific service detailed report
+    matched_svc = [inc for inc in incidents_today if _incident_matches_service(inc, svc_key, all_defs)]
+    if svc_key == "login":
+        svc_title = "🔐 Login & Portal (تسجيل الدخول والبوابة)"
+        cur_ok = state.get("last_ok")
+        cur_lat = f"{(state.get('stats') or {}).get('last_duration_sec', 0.0)}s"
+        last_chk = state.get("updated_at") or "—"
+        cur_err = state.get("last_reason") if cur_ok is False else ""
+    elif svc_key == "ocr":
+        svc_title = "🆔 Linked OCR Servers (خوادم OCR)"
+        ocr_h = state.get("ocr_health") or {}
+        cur_ok = ocr_h.get("ok")
+        cur_lat = ocr_h.get("summary", "Pending")
+        last_chk = ocr_h.get("last_checked") or "—"
+        cur_err = "" if cur_ok is not False else str(ocr_h.get("summary") or "OCR Issue")
+    else:
+        meta = all_defs[svc_key]
+        sv = svcs_map.get(svc_key) or {}
+        svc_title = f"🧩 {meta['label']}"
+        cur_ok = sv.get("ok")
+        cur_lat = f"{sv.get('latency_sec', 0.0)}s" if cur_ok is not None else "Pending"
+        last_chk = sv.get("last_checked") or "—"
+        cur_err = str(sv.get("error") or "") if cur_ok is False else ""
+
+    status_lbl = "🟢 سليمة الآن" if cur_ok is True else ("🔴 بها عطل حالياً" if cur_ok is False else "⏳ قيد الفحص")
+    out_lines = [
+        f"🔍 فحص سجل اليوم ({today_str}) — {svc_title}",
+        f"• الحالة الحالية: {status_lbl} ({cur_lat})",
+        f"• آخر فحص: {last_chk}",
+    ]
+    if cur_err:
+        out_lines.append(f"• الخطأ الحالي: {cur_err}")
+
+    if not matched_svc:
+        out_lines.append(f"\n✅ النتيجة: لم تُسجّل أي مشكلة أو عطل لهذه الخدمة اليوم ({today_str}) حتى الآن.")
+    else:
+        out_lines.append(f"\n⚠️ النتيجة: تم تسجيل {len(matched_svc)} مشكلة/عطل لهذه الخدمة اليوم:")
+        for inc in reversed(matched_svc[-12:]):
+            st_t = str(inc.get("started_at") or "").split(" ")[-1]
+            en_t = str(inc.get("ended_at") or "").split(" ")[-1] if inc.get("ended_at") else "مستمر 🔴"
+            dur_s = inc.get("duration_str", "Ongoing 🔴")
+            ack_s = f" | Ack: {inc['acked_by']}" if inc.get("acked_by") else ""
+            out_lines.append(f"  • [{st_t} → {en_t}] المدة: {dur_s}{ack_s}")
+
+    return "\n".join(out_lines)
 
 
 def save_state_obj(state: dict[str, Any]) -> None:
@@ -2748,6 +2930,7 @@ def start_telegram_bot_thread(
                 json={
                     "commands": [
                         {"command": "status", "description": "Full status, all services & URLs, SSL & SLA"},
+                        {"command": "logs", "description": "Check today's outages for any service (/logs ocr, /logs debts)"},
                         {"command": "urls", "description": "View & manage monitored URLs (with delete buttons)"},
                         {"command": "addurl", "description": "Add URL to checks (/addurl https://... [name])"},
                         {"command": "delurl", "description": "Remove URL from checks (/delurl 1 or URL)"},
@@ -2892,6 +3075,13 @@ def start_telegram_bot_thread(
                                 cb_chat_id,
                                 f"{msg_d}\n👤 بواسطة: {who_cb}\n\n{format_urls_list_text(state)}",
                                 reply_markup=build_urls_inline_keyboard(state),
+                            )
+                        elif cb_data.startswith("act:logs:"):
+                            log_target = cb_data.split("act:logs:", 1)[1].strip()
+                            send_bot_reply(
+                                cb_chat_id,
+                                f"{format_service_today_logs(state, log_target)}\n👤 Requested by: {who_cb}",
+                                reply_markup=build_service_logs_keyboard(state),
                             )
                         elif cb_data == "act:check":
                             send_bot_reply(cb_chat_id, f"⏳ Running live RETA login check... (by {who_cb})")
@@ -3198,6 +3388,14 @@ def start_telegram_bot_thread(
                             )
                         except Exception as exp_exc:
                             send_bot_reply(chat_id, f"❌ Export Error: {exp_exc}", reply_to_message_id=msg_id)
+                    elif cmd in ("/logs", "/log"):
+                        raw_log_q = text[len(text.split()[0]) :].strip()
+                        send_bot_reply(
+                            chat_id,
+                            f"{format_service_today_logs(state, raw_log_q)}{by_footer}",
+                            reply_to_message_id=msg_id,
+                            reply_markup=build_service_logs_keyboard(state),
+                        )
                     elif cmd == "/history":
                         send_bot_reply(chat_id, f"{format_history_text(state)}{by_footer}", reply_to_message_id=msg_id)
                     elif cmd == "/dashboard":
@@ -3356,6 +3554,7 @@ def start_telegram_bot_thread(
                                 "/addurl <url> [name] — Add any RETA or external URL to checks",
                                 "/delurl <#|url> — Remove a monitored URL anytime",
                                 "/status — Full status, services/URLs matrix, SSL & SLA",
+                                "/logs [service] — Check today's issues for any service (e.g. /logs ocr)",
                                 "/services — Live check of all Core Services & URLs",
                                 "/export — Download Excel/CSV SLA & Incident Report",
                                 "/check — Run live login check + screenshot now",
@@ -3632,8 +3831,8 @@ def process_core_service_results(
                         "acked_by": "",
                     }
                 )
-                if len(incidents) > 20:
-                    state["incidents"] = incidents[-20:]
+                if len(incidents) > 50:
+                    state["incidents"] = incidents[-50:]
 
             if is_alerts_muted(state) or st.get("acked"):
                 logger.info(
