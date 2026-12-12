@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-13 00:08:59",
+  "updated_at": "2026-12-13 00:13:54",
   "last_ok": true,
   "incident_acked": false,
   "incident_acked_by": "",
@@ -23,14 +23,14 @@
     }
   ],
   "custom_urls_rev": 1796815270.5992434,
-  "uptime_pct": 61.51,
-  "total_checks": 1442,
+  "uptime_pct": 61.64,
+  "total_checks": 1447,
   "outages": 0,
-  "last_duration_sec": 14.35,
-  "last_boot_sec": 8.39,
-  "last_auth_sec": 1.52,
-  "last_config_sec": 3.05,
-  "avg_duration_sec": 24.4,
+  "last_duration_sec": 16.72,
+  "last_boot_sec": 9.49,
+  "last_auth_sec": 1.73,
+  "last_config_sec": 4.03,
+  "avg_duration_sec": 24.37,
   "max_duration_sec": 68.4,
   "ssl_days_left": 159,
   "ssl_expires_at": "2027-05-20",
@@ -41,8 +41,8 @@
       "label": "Tax Declarations (getuserdeclarations)",
       "endpoint": "/be/retaapp/getuserdeclarations",
       "ok": true,
-      "latency_sec": 1.66,
-      "last_checked": "2026-12-13 00:07:37",
+      "latency_sec": 0.94,
+      "last_checked": "2026-12-13 00:11:47",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -52,8 +52,8 @@
       "label": "Debt Units Claims (getmydebtunitsclaims)",
       "endpoint": "/be/retaapp/getmydebtunitsclaims",
       "ok": true,
-      "latency_sec": 1.74,
-      "last_checked": "2026-12-13 00:07:37",
+      "latency_sec": 1.82,
+      "last_checked": "2026-12-13 00:11:47",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -63,8 +63,8 @@
       "label": "User Claims & Payments (getclaimsuser)",
       "endpoint": "/be/retaapp/getclaimsuser",
       "ok": true,
-      "latency_sec": 0.98,
-      "last_checked": "2026-12-13 00:07:37",
+      "latency_sec": 0.96,
+      "last_checked": "2026-12-13 00:11:47",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -75,7 +75,7 @@
       "endpoint": "/be/retaapp/getmapdata",
       "ok": true,
       "latency_sec": 0.59,
-      "last_checked": "2026-12-13 00:07:37",
+      "last_checked": "2026-12-13 00:11:47",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -85,8 +85,8 @@
       "label": "RETA API (editdeclaration)",
       "endpoint": "/be/retaapp/editdeclaration",
       "ok": true,
-      "latency_sec": 0.23,
-      "last_checked": "2026-12-13 00:07:37",
+      "latency_sec": 0.2,
+      "last_checked": "2026-12-13 00:11:47",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -94,46 +94,6 @@
     }
   },
   "latency_series": [
-    {
-      "t": "23:10:22",
-      "ok": true,
-      "total": 18.95,
-      "boot": 11.35,
-      "auth": 1.96,
-      "config": 4.16
-    },
-    {
-      "t": "23:10:51",
-      "ok": true,
-      "total": 17.08,
-      "boot": 9.35,
-      "auth": 1.98,
-      "config": 4.24
-    },
-    {
-      "t": "23:11:58",
-      "ok": true,
-      "total": 54.37,
-      "boot": 45.24,
-      "auth": 1.87,
-      "config": 3.92
-    },
-    {
-      "t": "23:12:18",
-      "ok": true,
-      "total": 17.13,
-      "boot": 9.36,
-      "auth": 1.94,
-      "config": 4.28
-    },
-    {
-      "t": "23:13:32",
-      "ok": true,
-      "total": 61.19,
-      "boot": 53.86,
-      "auth": 1.8,
-      "config": 4.03
-    },
     {
       "t": "23:14:22",
       "ok": true,
@@ -813,6 +773,46 @@
       "boot": 8.39,
       "auth": 1.52,
       "config": 3.05
+    },
+    {
+      "t": "00:09:30",
+      "ok": true,
+      "total": 15.32,
+      "boot": 8.54,
+      "auth": 1.58,
+      "config": 3.77
+    },
+    {
+      "t": "00:10:20",
+      "ok": true,
+      "total": 35.0,
+      "boot": 28.31,
+      "auth": 1.53,
+      "config": 3.78
+    },
+    {
+      "t": "00:11:47",
+      "ok": true,
+      "total": 19.04,
+      "boot": 11.24,
+      "auth": 1.74,
+      "config": 4.46
+    },
+    {
+      "t": "00:12:06",
+      "ok": true,
+      "total": 15.7,
+      "boot": 8.39,
+      "auth": 1.88,
+      "config": 3.89
+    },
+    {
+      "t": "00:13:51",
+      "ok": true,
+      "total": 16.72,
+      "boot": 9.49,
+      "auth": 1.73,
+      "config": 4.03
     }
   ],
   "incidents": [
