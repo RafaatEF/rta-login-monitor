@@ -1,6 +1,6 @@
 {
-  "updated_at": "2026-12-12 01:58:37",
-  "last_ok": true,
+  "updated_at": "2026-12-12 02:01:48",
+  "last_ok": false,
   "incident_acked": false,
   "incident_acked_by": "",
   "mute_until_ts": 1796961198.114879,
@@ -23,14 +23,14 @@
     }
   ],
   "custom_urls_rev": 1796815270.5992434,
-  "uptime_pct": 100.0,
-  "total_checks": 1344,
-  "outages": 0,
-  "last_duration_sec": 15.81,
-  "last_boot_sec": 8.81,
-  "last_auth_sec": 1.77,
-  "last_config_sec": 3.69,
-  "avg_duration_sec": 21.63,
+  "uptime_pct": 99.93,
+  "total_checks": 1347,
+  "outages": 1,
+  "last_duration_sec": 17.88,
+  "last_boot_sec": 8.68,
+  "last_auth_sec": 1.78,
+  "last_config_sec": 4.09,
+  "avg_duration_sec": 21.62,
   "max_duration_sec": 75.75,
   "ssl_days_left": 160,
   "ssl_expires_at": "2027-05-20",
@@ -41,8 +41,8 @@
       "label": "Tax Declarations (getuserdeclarations)",
       "endpoint": "/be/retaapp/getuserdeclarations",
       "ok": true,
-      "latency_sec": 0.88,
-      "last_checked": "2026-12-12 01:55:00",
+      "latency_sec": 0.83,
+      "last_checked": "2026-12-12 01:59:30",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -52,8 +52,8 @@
       "label": "Debt Units Claims (getmydebtunitsclaims)",
       "endpoint": "/be/retaapp/getmydebtunitsclaims",
       "ok": true,
-      "latency_sec": 1.85,
-      "last_checked": "2026-12-12 01:55:00",
+      "latency_sec": 1.9,
+      "last_checked": "2026-12-12 01:59:30",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -63,8 +63,8 @@
       "label": "User Claims & Payments (getclaimsuser)",
       "endpoint": "/be/retaapp/getclaimsuser",
       "ok": true,
-      "latency_sec": 1.1,
-      "last_checked": "2026-12-12 01:55:00",
+      "latency_sec": 1.16,
+      "last_checked": "2026-12-12 01:59:30",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -74,8 +74,8 @@
       "label": "GIS Map Data (getmapdata)",
       "endpoint": "/be/retaapp/getmapdata",
       "ok": true,
-      "latency_sec": 12.63,
-      "last_checked": "2026-12-12 01:55:00",
+      "latency_sec": 3.69,
+      "last_checked": "2026-12-12 01:59:30",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -85,8 +85,8 @@
       "label": "RETA API (editdeclaration)",
       "endpoint": "/be/retaapp/editdeclaration",
       "ok": true,
-      "latency_sec": 0.2,
-      "last_checked": "2026-12-12 01:55:00",
+      "latency_sec": 0.27,
+      "last_checked": "2026-12-12 01:59:30",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -94,30 +94,6 @@
     }
   },
   "latency_series": [
-    {
-      "t": "23:55:31",
-      "ok": true,
-      "total": 35.54,
-      "boot": 29.15,
-      "auth": 1.62,
-      "config": 3.38
-    },
-    {
-      "t": "23:56:04",
-      "ok": true,
-      "total": 15.8,
-      "boot": 9.11,
-      "auth": 1.73,
-      "config": 3.58
-    },
-    {
-      "t": "23:56:26",
-      "ok": true,
-      "total": 17.93,
-      "boot": 11.24,
-      "auth": 1.66,
-      "config": 3.64
-    },
     {
       "t": "23:56:58",
       "ok": true,
@@ -813,16 +789,33 @@
       "boot": 8.81,
       "auth": 1.77,
       "config": 3.69
+    },
+    {
+      "t": "01:59:30",
+      "ok": true,
+      "total": 17.42,
+      "boot": 8.02,
+      "auth": 1.87,
+      "config": 4.24
+    },
+    {
+      "t": "01:59:51",
+      "ok": true,
+      "total": 17.88,
+      "boot": 8.68,
+      "auth": 1.78,
+      "config": 4.09
+    },
+    {
+      "t": "02:01:39",
+      "ok": false,
+      "total": 22.13,
+      "boot": 17.49,
+      "auth": 1.56,
+      "config": 1.59
     }
   ],
   "incidents": [
-    {
-      "started_at": "2026-12-07 12:58:37",
-      "ended_at": "2026-12-07 22:12:14",
-      "duration_str": "20m 51s",
-      "layer": "🧩 Partial: GIS Map Data (getmapdata)",
-      "acked_by": ""
-    },
     {
       "started_at": "2026-12-07 13:14:30",
       "ended_at": "2026-12-07 22:12:14",
@@ -954,6 +947,13 @@
       "ended_at": "2026-12-11 08:40:37",
       "duration_str": "1m 1s",
       "layer": "🌐 Frontend / Network / WAF Layer",
+      "acked_by": ""
+    },
+    {
+      "started_at": "2026-12-12 02:01:39",
+      "ended_at": null,
+      "duration_str": "Ongoing 🔴",
+      "layer": "🔐 Auth Login Rejected (code=401)",
       "acked_by": ""
     }
   ]
