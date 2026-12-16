@@ -1,6 +1,6 @@
 {
-  "updated_at": "2026-12-16 04:15:18",
-  "last_ok": true,
+  "updated_at": "2026-12-16 04:19:02",
+  "last_ok": false,
   "incident_acked": false,
   "incident_acked_by": "",
   "mute_until_ts": 1797041035.6092408,
@@ -23,13 +23,13 @@
     }
   ],
   "custom_urls_rev": 1796815270.5992434,
-  "uptime_pct": 99.66,
-  "total_checks": 1748,
-  "outages": 1,
-  "last_duration_sec": 34.11,
-  "last_boot_sec": 23.72,
-  "last_auth_sec": 1.71,
-  "last_config_sec": 7.29,
+  "uptime_pct": 99.6,
+  "total_checks": 1752,
+  "outages": 2,
+  "last_duration_sec": 18.73,
+  "last_boot_sec": 11.97,
+  "last_auth_sec": 1.63,
+  "last_config_sec": 3.74,
   "avg_duration_sec": 23.4,
   "max_duration_sec": 74.27,
   "ssl_days_left": 156,
@@ -94,38 +94,6 @@
     }
   },
   "latency_series": [
-    {
-      "t": "03:18:51",
-      "ok": true,
-      "total": 19.36,
-      "boot": 10.3,
-      "auth": 1.92,
-      "config": 3.83
-    },
-    {
-      "t": "03:19:40",
-      "ok": true,
-      "total": 17.61,
-      "boot": 8.46,
-      "auth": 1.98,
-      "config": 3.86
-    },
-    {
-      "t": "03:20:00",
-      "ok": true,
-      "total": 15.85,
-      "boot": 8.65,
-      "auth": 1.71,
-      "config": 3.98
-    },
-    {
-      "t": "03:21:47",
-      "ok": true,
-      "total": 15.82,
-      "boot": 8.6,
-      "auth": 1.87,
-      "config": 3.84
-    },
     {
       "t": "03:22:22",
       "ok": true,
@@ -813,16 +781,41 @@
       "boot": 23.72,
       "auth": 1.71,
       "config": 7.29
+    },
+    {
+      "t": "04:15:41",
+      "ok": true,
+      "total": 18.33,
+      "boot": 12.05,
+      "auth": 1.71,
+      "config": 3.19
+    },
+    {
+      "t": "04:16:49",
+      "ok": true,
+      "total": 19.9,
+      "boot": 10.36,
+      "auth": 1.66,
+      "config": 6.48
+    },
+    {
+      "t": "04:17:47",
+      "ok": true,
+      "total": 18.73,
+      "boot": 11.97,
+      "auth": 1.63,
+      "config": 3.74
+    },
+    {
+      "t": "04:18:58",
+      "ok": false,
+      "total": 31.3,
+      "boot": 0.0,
+      "auth": 0.0,
+      "config": 0.0
     }
   ],
   "incidents": [
-    {
-      "started_at": "2026-12-07 15:58:19",
-      "ended_at": "2026-12-07 22:12:14",
-      "duration_str": "20m 51s",
-      "layer": "🧩 Partial: GIS Map Data (getmapdata)",
-      "acked_by": ""
-    },
     {
       "started_at": "2026-12-07 21:19:58",
       "ended_at": "2026-12-07 22:12:14",
@@ -953,6 +946,13 @@
       "started_at": "2026-12-16 04:11:17",
       "ended_at": "2026-12-16 04:15:18",
       "duration_str": "4m 1s",
+      "layer": "🌐 Frontend / Network / WAF Layer",
+      "acked_by": ""
+    },
+    {
+      "started_at": "2026-12-16 04:18:58",
+      "ended_at": null,
+      "duration_str": "Ongoing 🔴",
       "layer": "🌐 Frontend / Network / WAF Layer",
       "acked_by": ""
     }
