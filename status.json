@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-16 14:26:52",
+  "updated_at": "2026-12-16 14:33:12",
   "last_ok": true,
   "incident_acked": false,
   "incident_acked_by": "",
@@ -24,18 +24,18 @@
   ],
   "custom_urls_rev": 1796815270.5992434,
   "uptime_pct": 100.0,
-  "total_checks": 455,
+  "total_checks": 461,
   "outages": 0,
-  "last_duration_sec": 16.15,
-  "last_boot_sec": 8.85,
-  "last_auth_sec": 1.81,
-  "last_config_sec": 3.92,
-  "avg_duration_sec": 27.21,
+  "last_duration_sec": 16.65,
+  "last_boot_sec": 8.99,
+  "last_auth_sec": 1.99,
+  "last_config_sec": 4.17,
+  "avg_duration_sec": 27.11,
   "max_duration_sec": 64.85,
   "ssl_days_left": 156,
   "ssl_expires_at": "2027-05-20",
-  "ocr_ok": false,
-  "ocr_summary": "Degraded",
+  "ocr_ok": true,
+  "ocr_summary": "Healthy",
   "services": {
     "declarations": {
       "label": "Tax Declarations (getuserdeclarations)",
@@ -94,54 +94,6 @@
     }
   },
   "latency_series": [
-    {
-      "t": "13:13:31",
-      "ok": true,
-      "total": 20.27,
-      "boot": 13.48,
-      "auth": 1.7,
-      "config": 3.62
-    },
-    {
-      "t": "13:14:34",
-      "ok": true,
-      "total": 52.42,
-      "boot": 45.28,
-      "auth": 1.77,
-      "config": 3.93
-    },
-    {
-      "t": "13:14:55",
-      "ok": true,
-      "total": 18.34,
-      "boot": 9.04,
-      "auth": 1.94,
-      "config": 4.17
-    },
-    {
-      "t": "13:16:01",
-      "ok": true,
-      "total": 53.96,
-      "boot": 45.03,
-      "auth": 1.89,
-      "config": 3.85
-    },
-    {
-      "t": "13:16:24",
-      "ok": true,
-      "total": 20.06,
-      "boot": 13.17,
-      "auth": 1.82,
-      "config": 3.68
-    },
-    {
-      "t": "13:18:01",
-      "ok": true,
-      "total": 55.62,
-      "boot": 46.92,
-      "auth": 3.42,
-      "config": 3.89
-    },
     {
       "t": "13:19:05",
       "ok": true,
@@ -813,6 +765,54 @@
       "boot": 8.85,
       "auth": 1.81,
       "config": 3.92
+    },
+    {
+      "t": "14:27:16",
+      "ok": true,
+      "total": 19.38,
+      "boot": 12.11,
+      "auth": 1.84,
+      "config": 3.87
+    },
+    {
+      "t": "14:28:59",
+      "ok": true,
+      "total": 18.74,
+      "boot": 9.67,
+      "auth": 1.83,
+      "config": 3.91
+    },
+    {
+      "t": "14:29:27",
+      "ok": true,
+      "total": 24.06,
+      "boot": 14.64,
+      "auth": 2.06,
+      "config": 4.08
+    },
+    {
+      "t": "14:29:50",
+      "ok": true,
+      "total": 17.3,
+      "boot": 10.07,
+      "auth": 1.75,
+      "config": 3.96
+    },
+    {
+      "t": "14:31:35",
+      "ok": true,
+      "total": 17.96,
+      "boot": 8.88,
+      "auth": 1.95,
+      "config": 3.79
+    },
+    {
+      "t": "14:33:12",
+      "ok": true,
+      "total": 16.65,
+      "boot": 8.99,
+      "auth": 1.99,
+      "config": 4.17
     }
   ],
   "incidents": [
@@ -958,8 +958,8 @@
     },
     {
       "started_at": "2026-12-16 14:21:34",
-      "ended_at": null,
-      "duration_str": "Ongoing 🔴",
+      "ended_at": "2026-12-16 14:31:38",
+      "duration_str": "10m 17s",
       "layer": "🆔 Linked OCR Servers",
       "acked_by": ""
     }
