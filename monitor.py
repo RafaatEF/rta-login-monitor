@@ -1874,31 +1874,43 @@ def maybe_check_ocr_dependencies(state: dict[str, Any], ocr_urls: list[str], log
     urls_to_check = ocr_state.get("urls") or []
     if not urls_to_check:
         return
-    if (now_ts - float(ocr_state.get("last_checked_ts") or 0.0)) < 600 and ocr_state.get("ok") is not None:
+    # Re-check every 60s when currently degraded so recovery is detected quickly, or every 600s when healthy
+    recheck_interval = 60 if ocr_state.get("ok") is False else 600
+    if (now_ts - float(ocr_state.get("last_checked_ts") or 0.0)) < recheck_interval and ocr_state.get("ok") is not None:
         return
 
     all_ok = True
     min_ssl_days: Optional[int] = None
     issues: list[str] = []
+    checked_ssl_hosts: set[str] = set()
 
     for u in urls_to_check:
-        try:
-            parsed = urlparse(u)
-            host = parsed.hostname or u
-            if parsed.scheme == "https":
-                ssl_info = check_ssl_certificate(u)
-                d_left = int(ssl_info["days_left"])
-                min_ssl_days = d_left if min_ssl_days is None else min(min_ssl_days, d_left)
-                if d_left <= 14:
-                    issues.append(f"{host} SSL expires in {d_left}d")
-            # HTTP reachability (2xx/3xx/401/403/404/405 all confirm the API server is alive; >=500 or timeout = server down)
-            r = HTTP.get(u, timeout=10)
-            if r.status_code >= 500:
-                all_ok = False
-                issues.append(f"{host} HTTP {r.status_code}")
-        except Exception as exc:
+        parsed = urlparse(u)
+        host = parsed.hostname or u
+        ep_ok = False
+        ep_issue = ""
+        for attempt in range(2):
+            try:
+                if parsed.scheme == "https" and host not in checked_ssl_hosts:
+                    ssl_info = check_ssl_certificate(u)
+                    checked_ssl_hosts.add(host)
+                    d_left = int(ssl_info["days_left"])
+                    min_ssl_days = d_left if min_ssl_days is None else min(min_ssl_days, d_left)
+                    if d_left <= 14:
+                        issues.append(f"{host} SSL expires in {d_left}d")
+                # HTTP reachability (2xx/3xx/401/403/404/405 all confirm the API server is alive; >=500 or timeout = server down)
+                r = HTTP.get(u, timeout=15)
+                if r.status_code < 500:
+                    ep_ok = True
+                    break
+                ep_issue = f"{host} HTTP {r.status_code}"
+            except Exception as exc:
+                ep_issue = f"{host} unreachable ({exc.__class__.__name__})"
+            if attempt == 0:
+                time.sleep(2.5)
+        if not ep_ok:
             all_ok = False
-            issues.append(f"{urlparse(u).hostname or u} unreachable ({exc.__class__.__name__})")
+            issues.append(ep_issue)
 
     prev_ocr_ok = ocr_state.get("ok")
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -1907,6 +1919,9 @@ def maybe_check_ocr_dependencies(state: dict[str, Any], ocr_urls: list[str], log
     ocr_state["last_checked"] = now_str
     ocr_state["ssl_min_days"] = min_ssl_days
     ocr_state["summary"] = f"Healthy ({len(urls_to_check)} endpoints)" if all_ok and not issues else "; ".join(issues)
+
+    if not all_ok:
+        logger.warning("🆔 تحذير فحص خوادم OCR: %s", ocr_state["summary"])
 
     if not all_ok and prev_ocr_ok is not False:
         ocr_state["started_ts"] = now_ts
@@ -1925,15 +1940,17 @@ def maybe_check_ocr_dependencies(state: dict[str, Any], ocr_urls: list[str], log
         if not is_alerts_muted(state):
             msg = f"Dear TaxOps Team, Warning: RETA Linked OCR Server Issue Detected ({ocr_state['summary']})"
             dispatch_all_targets(state, msg, screenshot_path=None, logger=logger, include_sms=False)
-    elif all_ok and prev_ocr_ok is False:
+    elif all_ok:
         started_ts = ocr_state.get("started_ts")
         down_dur = format_human_duration(now_ts - float(started_ts)) if started_ts else "Recovered"
         ocr_state["started_ts"] = None
+        closed_any_ocr = False
         for inc in reversed(state.get("incidents") or []):
             if inc.get("ended_at") is None and "OCR" in str(inc.get("layer") or ""):
                 inc["ended_at"] = now_str
                 inc["duration_str"] = down_dur
-        if not is_alerts_muted(state):
+                closed_any_ocr = True
+        if (prev_ocr_ok is False or closed_any_ocr) and not is_alerts_muted(state):
             dispatch_all_targets(
                 state,
                 f"Dear TaxOps Team, RETA Linked OCR Servers are Back Up (OK)\n⏱️ Downtime: {down_dur}",
