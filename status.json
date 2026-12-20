@@ -1,6 +1,6 @@
 {
-  "updated_at": "2026-12-20 22:10:32",
-  "last_ok": true,
+  "updated_at": "2026-12-20 22:13:57",
+  "last_ok": false,
   "incident_acked": false,
   "incident_acked_by": "",
   "mute_until_ts": 1797441733.4493372,
@@ -23,14 +23,14 @@
     }
   ],
   "custom_urls_rev": 1796815270.5992434,
-  "uptime_pct": 100.0,
-  "total_checks": 1155,
-  "outages": 0,
-  "last_duration_sec": 17.11,
-  "last_boot_sec": 9.38,
-  "last_auth_sec": 2.07,
-  "last_config_sec": 4.16,
-  "avg_duration_sec": 22.08,
+  "uptime_pct": 99.91,
+  "total_checks": 1158,
+  "outages": 1,
+  "last_duration_sec": 19.62,
+  "last_boot_sec": 12.0,
+  "last_auth_sec": 1.99,
+  "last_config_sec": 4.14,
+  "avg_duration_sec": 22.11,
   "max_duration_sec": 70.24,
   "ssl_days_left": 152,
   "ssl_expires_at": "2027-05-20",
@@ -94,30 +94,6 @@
     }
   },
   "latency_series": [
-    {
-      "t": "20:59:27",
-      "ok": true,
-      "total": 15.52,
-      "boot": 8.37,
-      "auth": 1.92,
-      "config": 3.83
-    },
-    {
-      "t": "21:00:34",
-      "ok": true,
-      "total": 52.9,
-      "boot": 45.74,
-      "auth": 1.81,
-      "config": 3.93
-    },
-    {
-      "t": "21:01:26",
-      "ok": true,
-      "total": 22.28,
-      "boot": 13.6,
-      "auth": 1.86,
-      "config": 3.62
-    },
     {
       "t": "21:01:44",
       "ok": true,
@@ -813,16 +789,33 @@
       "boot": 9.38,
       "auth": 2.07,
       "config": 4.16
+    },
+    {
+      "t": "22:11:33",
+      "ok": true,
+      "total": 55.2,
+      "boot": 47.53,
+      "auth": 1.96,
+      "config": 4.2
+    },
+    {
+      "t": "22:11:56",
+      "ok": true,
+      "total": 19.62,
+      "boot": 12.0,
+      "auth": 1.99,
+      "config": 4.14
+    },
+    {
+      "t": "22:13:52",
+      "ok": false,
+      "total": 31.48,
+      "boot": 0.0,
+      "auth": 0.0,
+      "config": 0.0
     }
   ],
   "incidents": [
-    {
-      "started_at": "2026-12-09 06:17:45",
-      "ended_at": "2026-12-09 06:22:26",
-      "duration_str": "4m 9s",
-      "layer": "🧩 Partial: Debt Units Claims (getmydebtunitsclaims)",
-      "acked_by": ""
-    },
     {
       "started_at": "2026-12-09 13:24:46",
       "ended_at": "2026-12-10 17:45:49",
@@ -953,6 +946,13 @@
       "started_at": "2026-12-19 22:33:31",
       "ended_at": "2026-12-19 22:34:05",
       "duration_str": "34s",
+      "layer": "🌐 Frontend / Network / WAF Layer",
+      "acked_by": ""
+    },
+    {
+      "started_at": "2026-12-20 22:13:52",
+      "ended_at": null,
+      "duration_str": "Ongoing 🔴",
       "layer": "🌐 Frontend / Network / WAF Layer",
       "acked_by": ""
     }
