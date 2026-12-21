@@ -1,6 +1,6 @@
 {
-  "updated_at": "2026-12-21 14:06:19",
-  "last_ok": false,
+  "updated_at": "2026-12-21 14:06:40",
+  "last_ok": true,
   "incident_acked": false,
   "incident_acked_by": "",
   "mute_until_ts": 1797441733.4493372,
@@ -24,13 +24,13 @@
   ],
   "custom_urls_rev": 1796815270.5992434,
   "uptime_pct": 99.78,
-  "total_checks": 449,
+  "total_checks": 450,
   "outages": 1,
-  "last_duration_sec": 17.98,
-  "last_boot_sec": 8.81,
-  "last_auth_sec": 1.78,
-  "last_config_sec": 5.98,
-  "avg_duration_sec": 24.45,
+  "last_duration_sec": 15.64,
+  "last_boot_sec": 8.51,
+  "last_auth_sec": 1.84,
+  "last_config_sec": 3.87,
+  "avg_duration_sec": 24.43,
   "max_duration_sec": 65.98,
   "ssl_days_left": 151,
   "ssl_expires_at": "2027-05-20",
@@ -94,14 +94,6 @@
     }
   },
   "latency_series": [
-    {
-      "t": "13:06:55",
-      "ok": true,
-      "total": 65.98,
-      "boot": 56.95,
-      "auth": 1.9,
-      "config": 3.94
-    },
     {
       "t": "13:07:14",
       "ok": true,
@@ -813,6 +805,14 @@
       "boot": 0.0,
       "auth": 0.0,
       "config": 0.0
+    },
+    {
+      "t": "14:06:39",
+      "ok": true,
+      "total": 15.64,
+      "boot": 8.51,
+      "auth": 1.84,
+      "config": 3.87
     }
   ],
   "incidents": [
@@ -951,8 +951,8 @@
     },
     {
       "started_at": "2026-12-21 14:06:13",
-      "ended_at": null,
-      "duration_str": "Ongoing 🔴",
+      "ended_at": "2026-12-21 14:06:39",
+      "duration_str": "26s",
       "layer": "🌐 Frontend / Network / WAF Layer",
       "acked_by": ""
     }
