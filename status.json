@@ -1,6 +1,6 @@
 {
-  "updated_at": "2026-12-30 20:10:35",
-  "last_ok": true,
+  "updated_at": "2026-12-30 20:11:01",
+  "last_ok": false,
   "incident_acked": false,
   "incident_acked_by": "",
   "mute_until_ts": 1797441733.4493372,
@@ -23,9 +23,9 @@
     }
   ],
   "custom_urls_rev": 1796815270.5992434,
-  "uptime_pct": 100.0,
-  "total_checks": 883,
-  "outages": 0,
+  "uptime_pct": 99.89,
+  "total_checks": 884,
+  "outages": 1,
   "last_duration_sec": 20.05,
   "last_boot_sec": 10.46,
   "last_auth_sec": 1.97,
@@ -94,14 +94,6 @@
     }
   },
   "latency_series": [
-    {
-      "t": "18:53:21",
-      "ok": true,
-      "total": 37.36,
-      "boot": 9.04,
-      "auth": 8.68,
-      "config": 16.33
-    },
     {
       "t": "18:53:42",
       "ok": true,
@@ -813,16 +805,17 @@
       "boot": 10.46,
       "auth": 1.97,
       "config": 4.27
+    },
+    {
+      "t": "20:10:53",
+      "ok": false,
+      "total": 69.13,
+      "boot": 0.0,
+      "auth": 0.0,
+      "config": 0.0
     }
   ],
   "incidents": [
-    {
-      "started_at": "2026-12-16 21:28:23",
-      "ended_at": "2026-12-16 21:38:12",
-      "duration_str": "10m 4s",
-      "layer": "🆔 Linked OCR Servers",
-      "acked_by": ""
-    },
     {
       "started_at": "2026-12-16 22:20:48",
       "ended_at": "2026-12-16 22:29:53",
@@ -953,6 +946,13 @@
       "started_at": "2026-12-29 18:12:55",
       "ended_at": "2026-12-29 18:13:53",
       "duration_str": "58s",
+      "layer": "🌐 Frontend / Network / WAF Layer",
+      "acked_by": ""
+    },
+    {
+      "started_at": "2026-12-30 20:10:53",
+      "ended_at": null,
+      "duration_str": "Ongoing 🔴",
       "layer": "🌐 Frontend / Network / WAF Layer",
       "acked_by": ""
     }
