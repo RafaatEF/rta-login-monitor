@@ -980,9 +980,6 @@ def _run_check_with_browser(
                             ev_js = {"okFetch": False, "error": str(eval_exc)}
                         lat_api = round(time.monotonic() - t_a0, 2)
 
-                        if ev_js.get("newCsrf"):
-                            conf_state["latest_csrf"] = ev_js["newCsrf"]
-
                         if not ev_js.get("okFetch"):
                             last_err_api = f"Request failed ({ev_js.get('error', 'timeout')[:120]})"
                         else:
@@ -996,12 +993,66 @@ def _run_check_with_browser(
                                     or j_obj.get("status_message")
                                     or ""
                                 )
+                                # Only update latest_csrf when the response is NOT status_code=90 so a rejected response never poisons CSRF
+                                if ev_js.get("newCsrf") and st_c != "90":
+                                    conf_state["latest_csrf"] = ev_js["newCsrf"]
+
                                 # status_code=91 is RETA's rotating CSRF retry signal -> retry immediately with newCsrf
                                 if st_c == "91" and attempt == 0 and ev_js.get("newCsrf"):
                                     page.wait_for_timeout(250)
                                     continue
 
                                 if st_c == "90" or "انتهت صلاحية الجلسة" in st_m:
+                                    # If this endpoint threw code=90, verify once whether the session is actually dead
+                                    # or if this endpoint alone is failing / returning a stale-CSRF error!
+                                    if attempt == 0:
+                                        page.wait_for_timeout(400)
+                                        continue
+                                    session_alive = False
+                                    try:
+                                        lk_url = f"{urlparse(ep_url).scheme}://{urlparse(ep_url).netloc}/be/retaapp/getlookups"
+                                        lk_body = "{}"
+                                        lk_sig = hashlib.sha256(lk_body.encode("utf-8")).hexdigest()
+                                        lk_check = page.evaluate(
+                                            """async ({endpointUrl, bodyStr, sigHex, tok, corr, latestCsrf}) => {
+                                                try {
+                                                    const csrf = latestCsrf || window.sessionStorage.getItem('reta.transport.csrf.v1') || '';
+                                                    const resp = await fetch(endpointUrl, {
+                                                        method: 'POST',
+                                                        headers: {
+                                                            'Content-Type': 'application/json',
+                                                            'Accept': 'application/json',
+                                                            'correlation_id': corr,
+                                                            'authorizationbw': 'Bearer ' + tok,
+                                                            'Authorization': 'Bearer ' + tok,
+                                                            'x-csrf-token': csrf,
+                                                            'signature': sigHex,
+                                                        },
+                                                        body: bodyStr,
+                                                    });
+                                                    const j = await resp.json().catch(() => null);
+                                                    return {http: resp.status, sc: j ? String(j.status_code ?? '') : ''};
+                                                } catch (e) {
+                                                    return {http: 0, sc: ''};
+                                                }
+                                            }""",
+                                            {
+                                                "endpointUrl": lk_url,
+                                                "bodyStr": lk_body,
+                                                "sigHex": lk_sig,
+                                                "tok": tok_str,
+                                                "corr": corr_str,
+                                                "latestCsrf": conf_state.get("latest_csrf") or "",
+                                            },
+                                        )
+                                        if lk_check.get("http") == 200 and lk_check.get("sc") == "0":
+                                            session_alive = True
+                                    except Exception:
+                                        session_alive = False
+
+                                    if session_alive:
+                                        last_err_api = f"HTTP {h_st} — status_code=90 ({st_m or 'Invalid Session'}) while session IS active!"
+                                        break
                                     return {"ok": True, "preempted": True, "latency_sec": lat_api, "error": "", "screenshot_path": None}
 
                                 ep_tail = (urlparse(ep_url).path or "").rstrip("/").rsplit("/", 1)[-1].lower()
@@ -3781,28 +3832,32 @@ def process_core_service_results(
         st = svcs_state.setdefault(sk, defaults_map[sk])
         prev_ok = st.get("ok")
         is_ok = bool(res.get("ok"))
-        st["latency_sec"] = float(res.get("latency_sec") or 0.0)
-        st["last_checked"] = now_str
 
         if is_ok:
             if res.get("preempted"):
-                logger.info("  🧩 الخدمة الفرعية [%s]: ℹ️ تم تجاهل طرد الجلسة اليدوي (code=90)", meta["label"])
+                logger.info("  🧩 الخدمة الفرعية [%s]: ℹ️ تم تجاهل طرد الجلسة اليدوي (code=90 مؤكد)", meta["label"])
                 if prev_ok is None:
                     st["ok"] = True
-                # Preserve existing outage/ack state without fake recovery flapping when a human logs in manually
+                # Preserve last real latency/timestamp & outage state when a human genuinely logged in manually
                 continue
 
+            st["latency_sec"] = float(res.get("latency_sec") or 0.0)
+            st["last_checked"] = now_str
             logger.info("  🧩 الخدمة الفرعية [%s]: 🟢 سليمة (%ss)", meta["label"], st["latency_sec"])
+            started_ts = st.get("started_ts")
+            down_dur = format_human_duration(time.time() - float(started_ts)) if started_ts else ""
+            # Close matching open incident(s) by either label or endpoint (even if previous worker restarted)
+            closed_any_inc = False
+            for inc in reversed(state.get("incidents") or []):
+                inc_layer = str(inc.get("layer") or "")
+                if inc.get("ended_at") is None and (meta["label"] in inc_layer or meta["endpoint"] in inc_layer):
+                    inc["ended_at"] = now_str
+                    inc["duration_str"] = down_dur or "Recovered"
+                    closed_any_inc = True
+            if closed_any_inc:
+                any_transition = True
             if prev_ok is False:
                 any_transition = True
-                started_ts = st.get("started_ts")
-                down_dur = format_human_duration(time.time() - float(started_ts)) if started_ts else ""
-                # Close matching open incident(s) by either label or endpoint
-                for inc in reversed(state.get("incidents") or []):
-                    inc_layer = str(inc.get("layer") or "")
-                    if inc.get("ended_at") is None and (meta["label"] in inc_layer or meta["endpoint"] in inc_layer):
-                        inc["ended_at"] = now_str
-                        inc["duration_str"] = down_dur or "Recovered"
                 if not is_alerts_muted(state):
                     rec_txt = f"Dear TaxOps Team, RETA {meta['label']} is Back Up (OK)"
                     if down_dur:
@@ -3826,6 +3881,8 @@ def process_core_service_results(
                     state["incident_acked"] = False
                     state["incident_acked_by"] = ""
         else:
+            st["latency_sec"] = float(res.get("latency_sec") or 0.0)
+            st["last_checked"] = now_str
             prev_err = str(st.get("error") or "")
             fails = int(st.get("consecutive_failures") or 0) + 1
             st["ok"] = False
