@@ -1,11 +1,11 @@
 {
-  "updated_at": "2027-01-01 00:44:13",
+  "updated_at": "2027-01-01 00:50:23",
   "last_ok": true,
   "incident_acked": false,
   "incident_acked_by": "",
   "mute_until_ts": 1797441733.4493372,
-  "pause_until_ts": 1798757353.9061832,
-  "paused_by": "TaxOps Engineer",
+  "pause_until_ts": 0.0,
+  "paused_by": "",
   "custom_urls": [
     {
       "id": "mapdata",
@@ -24,13 +24,13 @@
   ],
   "custom_urls_rev": 1796815270.5992434,
   "uptime_pct": 99.92,
-  "total_checks": 1308,
+  "total_checks": 1310,
   "outages": 1,
-  "last_duration_sec": 15.79,
-  "last_boot_sec": 8.2,
-  "last_auth_sec": 1.88,
-  "last_config_sec": 4.22,
-  "avg_duration_sec": 25.26,
+  "last_duration_sec": 17.27,
+  "last_boot_sec": 7.89,
+  "last_auth_sec": 1.99,
+  "last_config_sec": 4.1,
+  "avg_duration_sec": 25.27,
   "max_duration_sec": 74.04,
   "ssl_days_left": 140,
   "ssl_expires_at": "2027-05-20",
@@ -41,8 +41,8 @@
       "label": "Tax Declarations (getuserdeclarations)",
       "endpoint": "/be/retaapp/getuserdeclarations",
       "ok": true,
-      "latency_sec": 0.92,
-      "last_checked": "2027-01-01 00:43:09",
+      "latency_sec": 0.99,
+      "last_checked": "2027-01-01 00:50:21",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -52,8 +52,8 @@
       "label": "Debt Units Claims (getmydebtunitsclaims)",
       "endpoint": "/be/retaapp/getmydebtunitsclaims",
       "ok": true,
-      "latency_sec": 2.21,
-      "last_checked": "2027-01-01 00:43:09",
+      "latency_sec": 1.94,
+      "last_checked": "2027-01-01 00:50:21",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -63,8 +63,8 @@
       "label": "User Claims & Payments (getclaimsuser)",
       "endpoint": "/be/retaapp/getclaimsuser",
       "ok": true,
-      "latency_sec": 1.0,
-      "last_checked": "2027-01-01 00:43:09",
+      "latency_sec": 0.93,
+      "last_checked": "2027-01-01 00:50:21",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -74,8 +74,8 @@
       "label": "GIS Map Data (getmapdata)",
       "endpoint": "/be/retaapp/getmapdata",
       "ok": true,
-      "latency_sec": 0.9,
-      "last_checked": "2027-01-01 00:43:09",
+      "latency_sec": 0.67,
+      "last_checked": "2027-01-01 00:50:21",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -86,7 +86,7 @@
       "endpoint": "/be/retaapp/editdeclaration",
       "ok": true,
       "latency_sec": 0.23,
-      "last_checked": "2027-01-01 00:43:09",
+      "last_checked": "2027-01-01 00:50:21",
       "error": "",
       "acked": false,
       "acked_by": "",
@@ -94,22 +94,6 @@
     }
   },
   "latency_series": [
-    {
-      "t": "23:36:46",
-      "ok": true,
-      "total": 25.73,
-      "boot": 17.28,
-      "auth": 1.58,
-      "config": 3.71
-    },
-    {
-      "t": "23:37:29",
-      "ok": true,
-      "total": 38.73,
-      "boot": 30.64,
-      "auth": 1.66,
-      "config": 3.28
-    },
     {
       "t": "23:37:56",
       "ok": true,
@@ -813,6 +797,22 @@
       "boot": 8.2,
       "auth": 1.88,
       "config": 4.22
+    },
+    {
+      "t": "00:44:38",
+      "ok": true,
+      "total": 55.43,
+      "boot": 47.35,
+      "auth": 1.8,
+      "config": 4.79
+    },
+    {
+      "t": "00:50:21",
+      "ok": true,
+      "total": 17.27,
+      "boot": 7.89,
+      "auth": 1.99,
+      "config": 4.1
     }
   ],
   "incidents": [
