@@ -1,6 +1,6 @@
 {
-  "updated_at": "2026-12-31 16:09:54",
-  "last_ok": true,
+  "updated_at": "2026-12-31 16:12:33",
+  "last_ok": false,
   "incident_acked": false,
   "incident_acked_by": "",
   "mute_until_ts": 1797441733.4493372,
@@ -23,14 +23,14 @@
     }
   ],
   "custom_urls_rev": 1796815270.5992434,
-  "uptime_pct": 100.0,
-  "total_checks": 603,
-  "outages": 0,
-  "last_duration_sec": 42.38,
-  "last_boot_sec": 27.9,
-  "last_auth_sec": 1.61,
-  "last_config_sec": 11.44,
-  "avg_duration_sec": 24.16,
+  "uptime_pct": 99.83,
+  "total_checks": 605,
+  "outages": 1,
+  "last_duration_sec": 36.58,
+  "last_boot_sec": 29.07,
+  "last_auth_sec": 2.24,
+  "last_config_sec": 3.87,
+  "avg_duration_sec": 24.18,
   "max_duration_sec": 71.03,
   "ssl_days_left": 141,
   "ssl_expires_at": "2027-05-20",
@@ -94,22 +94,6 @@
     }
   },
   "latency_series": [
-    {
-      "t": "15:06:37",
-      "ok": true,
-      "total": 61.27,
-      "boot": 54.11,
-      "auth": 1.86,
-      "config": 3.88
-    },
-    {
-      "t": "15:07:08",
-      "ok": true,
-      "total": 28.16,
-      "boot": 11.01,
-      "auth": 1.9,
-      "config": 13.84
-    },
     {
       "t": "15:08:07",
       "ok": true,
@@ -813,30 +797,25 @@
       "boot": 27.9,
       "auth": 1.61,
       "config": 11.44
+    },
+    {
+      "t": "16:10:35",
+      "ok": true,
+      "total": 36.58,
+      "boot": 29.07,
+      "auth": 2.24,
+      "config": 3.87
+    },
+    {
+      "t": "16:12:06",
+      "ok": false,
+      "total": 19.1,
+      "boot": 12.16,
+      "auth": 1.79,
+      "config": 3.74
     }
   ],
   "incidents": [
-    {
-      "started_at": "2026-12-16 21:28:23",
-      "ended_at": "2026-12-16 21:38:12",
-      "duration_str": "10m 4s",
-      "layer": "🆔 Linked OCR Servers",
-      "acked_by": ""
-    },
-    {
-      "started_at": "2026-12-16 22:20:48",
-      "ended_at": "2026-12-16 22:29:53",
-      "duration_str": "9m 23s",
-      "layer": "🆔 Linked OCR Servers",
-      "acked_by": ""
-    },
-    {
-      "started_at": "2026-12-19 22:33:31",
-      "ended_at": "2026-12-19 22:34:05",
-      "duration_str": "34s",
-      "layer": "🌐 Frontend / Network / WAF Layer",
-      "acked_by": ""
-    },
     {
       "started_at": "2026-12-20 22:13:52",
       "ended_at": "2026-12-20 22:16:35",
@@ -968,6 +947,13 @@
       "ended_at": "2026-12-30 20:32:35",
       "duration_str": "6m 44s",
       "layer": "🧩 Partial: RETA API (editdeclaration)",
+      "acked_by": ""
+    },
+    {
+      "started_at": "2026-12-31 16:12:06",
+      "ended_at": null,
+      "duration_str": "Ongoing 🔴",
+      "layer": "⚙️ Post-Login Core Services (/config or /getlookups)",
       "acked_by": ""
     }
   ]
